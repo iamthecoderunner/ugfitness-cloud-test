@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .env.venv/ __pycache__/ *.pyc .env
 .env
+
+**/device_private.h
+
+**/SETUP-WIFI-PASSWORD.txt

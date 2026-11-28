@@ -221,4 +221,4 @@ print(
     CARD_B_UID,
     "->",
     "UNKNOWN" if card_b_count == 0 else "REGISTERED"
-)
+) 

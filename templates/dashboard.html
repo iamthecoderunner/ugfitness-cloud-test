@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Underground Fitness Gym Monitoring</title>
+<style>
+:root{font-family:Inter,system-ui,Arial,sans-serif;color:#171717;background:#f4f5f7}
+*{box-sizing:border-box}body{margin:0}.hidden{display:none!important}
+header{background:#111;color:#fff;padding:16px 22px;display:flex;gap:16px;align-items:center;justify-content:space-between}
+header h1{font-size:18px;margin:0}.muted{color:#6b7280}.small{font-size:12px}
+.wrap{max-width:1180px;margin:0 auto;padding:20px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.card{background:#fff;border:1px solid #e4e7eb;border-radius:14px;padding:16px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.kpi{font-size:30px;font-weight:750;margin:5px 0}.label{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280}
+.badge{display:inline-block;padding:5px 9px;border-radius:999px;background:#eef2f7;font-size:12px;font-weight:700}
+.badge.ONLINE,.badge.LOW,.badge.ACTIVE{background:#dcfce7;color:#166534}
+.badge.STALE,.badge.MODERATE,.badge.EXPIRED{background:#fef3c7;color:#92400e}
+.badge.OFFLINE,.badge.HIGH,.badge.INACTIVE{background:#fee2e2;color:#991b1b}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #eee;vertical-align:top}
+button,input,select,textarea{font:inherit;border:1px solid #d1d5db;border-radius:8px;padding:9px}
+button{cursor:pointer;background:#111;color:#fff;border-color:#111}.secondary{background:#fff;color:#111}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.section-title{display:flex;justify-content:space-between;align-items:center;gap:10px}
+#loginBox{max-width:390px;margin:80px auto}.form{display:grid;gap:10px}.error{color:#b91c1c;font-size:13px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0}nav button{background:#fff;color:#111}nav button.active{background:#111;color:#fff}
+canvas{width:100%;height:170px;border:1px solid #eee;border-radius:10px}
+@media(max-width:850px){.grid{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}}
+@media(max-width:520px){.grid{grid-template-columns:1fr}}
+
+body{background:#f2f5f1;color:#182e29;font-family:'Segoe UI',Arial,sans-serif}
+.topbar,header{background:#123b34;border-bottom:4px solid #b7e463}
+.head h1,h2,h3{letter-spacing:-.035em}
+.head{padding:16px 0}.panel,.card,.summary article{border-radius:12px;border-color:#cfdbd4;box-shadow:0 2px 8px #173b3009}
+.summary article:first-child,#monitor .grid .card:first-child{background:#17483d;color:white}
+.summary article:first-child span,#monitor .grid .card:first-child .label{color:#d3eadc}
+.primary,button:not(.link):not(.secondary):not(.active){border-color:#275348}
+:focus-visible{outline:3px solid #218582;outline-offset:2px}
+.summary strong,.kpi,time{font-variant-numeric:tabular-nums}
+.topbar a[aria-current=page]{color:white;box-shadow:inset 0 -2px #b7e463}
+</style>
+</head>
+<body>
+<header>
+  <h1>Underground Fitness Gym • Facility Monitoring</h1>
+  <div><span id="who"></span> <button id="logoutBtn" class="secondary hidden">Logout</button></div>
+</header>
+
+<div id="loginBox" class="card">
+  <h2>Staff Sign In</h2>
+  <form id="loginForm" class="form">
+    <input id="username" placeholder="Username" autocomplete="username" required>
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button>Sign in</button>
+    <div id="loginError" class="error"></div>
+  </form>
+</div>
+
+<main id="app" class="wrap hidden">
+  <nav><a href="/floor" target="_blank" rel="noopener" style="padding:9px;color:#123b34">Member display ↗</a>
+    <button class="active" data-view="monitor">Monitoring</button>
+    <button data-view="members">Members</button>
+    <button data-view="walkins">Walk-ins / Temp RFID</button>
+  </nav>
+
+  <section id="monitor"><h2>Facility overview</h2><p id="sync" role="status"></p>
+    <div class="grid">
+      <div class="card"><div class="label">Current Occupancy</div><div id="occupancy" class="kpi">—</div></div>
+      <div class="card"><div class="label">Crowd Advisory</div><div class="kpi"><span id="crowd" class="badge">—</span></div><div id="thresholds" class="small muted"></div></div>
+      <div class="card"><div class="label">Temperature</div><div id="tempF" class="kpi">—</div><div id="tempC" class="muted">—</div></div>
+      <div class="card"><div class="label">Humidity</div><div id="humidity" class="kpi">—</div><div id="readingAt" class="small muted"></div></div>
+    </div>
+
+    <div class="two">
+      <div class="card">
+        <div class="section-title"><h3>IoT Nodes</h3><button class="secondary" onclick="refreshAll()">Refresh</button></div>
+        <table><thead><tr><th>Node</th><th>Location</th><th>Status</th><th>Last seen</th></tr></thead><tbody id="nodesBody"></tbody></table>
+      </div>
+      <div class="card">
+        <h3>Temperature history (°F)</h3><small>Most recent 100 samples from the past 24 hours</small>
+        <canvas id="chart" width="700" height="180"></canvas>
+      </div>
+    </div>
+
+    <div class="two">
+      <div class="card">
+        <h3>Current Occupants</h3>
+        <table><thead><tr><th>Name</th><th>Type</th><th>Check-in</th><th></th></tr></thead><tbody id="occupantsBody"></tbody></table>
+      </div>
+      <div class="card">
+        <h3>Recent RFID Activity</h3>
+        <table><thead><tr><th>Result</th><th>Message</th><th>Time</th></tr></thead><tbody id="activityBody"></tbody></table>
+      </div>
+    </div>
+  <div class="two"><article class="card"><h3>Alerts awaiting staff review</h3><p id="alertStatus" role="status"></p><table><thead><tr><th>Received</th><th>Condition</th><th>Action</th></tr></thead><tbody id="alertBody"></tbody></table></article><article class="card hidden" id="bands"><h3>Crowd advisory bands</h3><form id="bandForm" class="form"><label>Low through <input type="number" id="bandLow" min="0" required></label><label>Moderate through <input type="number" id="bandMed" min="1" required></label><button>Save bands</button><p id="bandStatus" role="status"></p></form></article></div>
+</section>
+
+  <section id="members" class="hidden">
+    <div class="card">
+      <div class="section-title"><h3>Members</h3><button onclick="showMemberForm()">Add member</button></div>
+      <form id="memberSearch" class="toolbar"><label>Find member <input id="query" type="search" placeholder="Name or member code"></label><button>Search</button></form>
+      <div id="memberForm" class="form hidden">
+        <input id="mCode" placeholder="Member code">
+        <input id="mName" placeholder="Full name">
+        <input id="mStart" type="date">
+        <input id="mEnd" type="date">
+        <input id="mContact" placeholder="Contact number">
+        <button onclick="createMember()">Save member</button>
+      </div>
+      <table><thead><tr><th>Code</th><th>Name</th><th>Status</th><th>Membership</th><th>RFID</th><th>Action</th></tr></thead><tbody id="membersBody"></tbody></table>
+    </div>
+  </section>
+
+  <section id="walkins" class="hidden">
+    <div class="two">
+      <div class="card">
+        <h3>Register Temporary RFID</h3>
+        <div class="form"><input id="tempUid" placeholder="RFID UID (e.g. AA:BB:CC:DD)"><button onclick="registerTemp()">Register reusable card</button></div>
+        <h3>Temporary Cards</h3>
+        <table><thead><tr><th>UID</th><th>Status</th><th>Assigned to</th></tr></thead><tbody id="tempCardsBody"></tbody></table>
+      </div>
+      <div class="card">
+        <h3>New Walk-in</h3>
+        <div class="form">
+          <input id="wName" placeholder="Full name">
+          <input id="wContact" placeholder="Contact number">
+          <label>Available temporary card <select id="wUid"></select></label>
+          <button onclick="createWalkin()">Assign card</button>
+        </div>
+        <h3>Recent Walk-ins</h3>
+        <table><thead><tr><th>Name</th><th>RFID</th><th>Created</th></tr></thead><tbody id="walkinsBody"></tbody></table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const fmt=t=>t?new Date(t).toLocaleString():"—";
+function renderRows(id, rows) {
+  const body = $(id);
+  body.replaceChildren();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) {
+      const cell = row.insertCell();
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = value ?? "";
+    }
+  }
+}
+function badge(status) {
+  const label = document.createElement("span");
+  label.classList.add("badge");
+  if (/^[A-Z_]+$/.test(status)) label.classList.add(status);
+  label.textContent = status;
+  return label;
+}
+function correctionButton(visitId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary";
+  button.textContent = "Correct";
+  button.addEventListener("click", () => forceCheckout(visitId));
+  return button;
+}
+async function api(url,opt={}){
+  const r=await fetch(url,{credentials:"same-origin",headers:{"Content-Type":"application/json",...(opt.headers||{})},...opt});
+  let j={}; try{j=await r.json()}catch{}
+  if(r.status===401){showLogin();throw new Error("Authentication required")}
+  if(!r.ok) throw new Error(j.message||("HTTP "+r.status));
+  return j;
+}
+function showLogin(){ $("app").classList.add("hidden");$("loginBox").classList.remove("hidden");$("logoutBtn").classList.add("hidden"); }
+function showApp(user){ $("bands").classList.toggle("hidden",user.role==="STAFF"); $("loginBox").classList.add("hidden");$("app").classList.remove("hidden");$("logoutBtn").classList.remove("hidden");$("who").textContent=user.full_name+" • "+user.role; }
+$("loginForm").onsubmit=async e=>{e.preventDefault();$("loginError").textContent="";try{const j=await api("/api/auth/login",{method:"POST",body:JSON.stringify({username:$("username").value,password:$("password").value})});showApp(j.user);refreshAll()}catch(err){$("loginError").textContent=err.message}};
+$("logoutBtn").onclick=async()=>{await fetch("/api/auth/logout",{method:"POST",credentials:"same-origin"});location.reload()};
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button").forEach(x=>x.classList.remove("active"));b.classList.add("active");["monitor","members","walkins"].forEach(v=>$(v).classList.toggle("hidden",v!==b.dataset.view)); if(b.dataset.view==="members")loadMembers();if(b.dataset.view==="walkins")loadWalkins()});
+
+async function refreshAll(){
+  try{
+    const [o,c,n,u,a,h]=await Promise.all([api("/api/occupancy"),api("/api/comfort/latest"),api("/api/nodes"),api("/api/occupants/current"),api("/api/activity/recent"),api("/api/comfort/history?hours=24&limit=100")]);
+    $("occupancy").textContent=o.occupancy;$("crowd").textContent=o.crowd_status;$("crowd").className="badge "+o.crowd_status;$("thresholds").textContent=`Low ≤ ${o.thresholds.low_max}; Moderate ≤ ${o.thresholds.moderate_max}`;
+    if(c.reading===null){$("tempF").textContent="No data";$("tempC").textContent="";$("humidity").textContent="—"}else{$("tempF").textContent=c.temperature_f+" °F";$("tempC").textContent=c.temperature_c+" °C";$("humidity").textContent=c.humidity+" %";$("readingAt").textContent=fmt(c.recorded_at)}
+    renderRows("nodesBody", n.nodes.map(x => [
+      x.node_code, x.location, badge(x.node_status), fmt(x.last_seen_at)
+    ]));
+    renderRows("occupantsBody", u.occupants.map(x => [
+      x.name, x.type, fmt(x.check_in_at), correctionButton(x.visit_id)
+    ]));
+    renderRows("activityBody", a.activity.map(x => [
+      x.result, x.message, fmt(x.scanned_at)
+    ]));
+    drawChart(h.readings);
+    if(!$("bandLow").value){$("bandLow").value=o.thresholds.low_max;$("bandMed").value=o.thresholds.moderate_max;}
+    const notices=await api("/api/alerts");
+    $("alertStatus").textContent=notices.alerts.length ? notices.alerts.length+" awaiting review" : "No open alerts";
+    renderRows("alertBody",notices.alerts.map(a=>{
+      const button=document.createElement("button");button.textContent="Acknowledge";
+      button.onclick=async()=>{try{await api("/api/alerts/"+a.id+"/ack",{method:"POST"});await refreshAll()}catch(err){$("alertStatus").textContent=err.message}};
+      return [fmt(a.created_at),a.message,button];
+    }));
+     $("sync").textContent="Updated at "+new Date().toLocaleTimeString();
+  }catch(e){$("sync").textContent="Refresh failed. Displayed readings may be stale."}
+}
+
+function plotReadings(canvas, points, field, unit) {
+  const ctx = canvas.getContext('2d'), width = canvas.clientWidth || 640, height = 175;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = width * ratio; canvas.height = height * ratio; ctx.scale(ratio,ratio);
+  const data = points.map(p => ({t:Date.parse(p.recorded_at),v:Number(p[field])})).filter(p => Number.isFinite(p.t) && Number.isFinite(p.v)).sort((a,b)=>a.t-b.t);
+  ctx.fillStyle='#39564e';ctx.font='12px Segoe UI';
+  if (!data.length){ctx.fillText('Awaiting readings',12,32);return;}
+  const first=data[0].t,last=data[data.length-1].t;
+  const lo=Math.floor(Math.min(...data.map(p=>p.v)))-1,hi=Math.ceil(Math.max(...data.map(p=>p.v)))+1;
+  const x=t=>54+(t-first)/Math.max(1,last-first)*(width-80),y=v=>140-(v-lo)/(hi-lo)*115;
+  for(const val of [lo,(lo+hi)/2,hi]){ctx.fillStyle='#39564e';ctx.fillText(val+unit,0,y(val)+4);ctx.strokeStyle='#d2ded7';ctx.beginPath();ctx.moveTo(50,y(val));ctx.lineTo(width-12,y(val));ctx.stroke();}
+  ctx.beginPath();data.forEach((p,i)=>i?ctx.lineTo(x(p.t),y(p.v)):ctx.moveTo(x(p.t),y(p.v)));ctx.lineWidth=2;ctx.strokeStyle='#197463';ctx.stroke();
+  for(const p of data){ctx.beginPath();ctx.arc(x(p.t),y(p.v),2,0,Math.PI*2);ctx.fillStyle='#197463';ctx.fill();}
+  const stamp=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  ctx.fillText(stamp(first),48,166);if(last>first){ctx.textAlign='right';ctx.fillText(stamp(last),width-8,166);}
+}
+function drawChart(rows){ plotReadings($('chart'),rows,'temperature_f','°F'); }
+$("bandForm").onsubmit=async e=>{e.preventDefault();try{await api("/api/settings/crowd",{method:"PUT",body:JSON.stringify({low_max:Number($("bandLow").value),moderate_max:Number($("bandMed").value)})});$("bandStatus").textContent="Bands updated";await refreshAll()}catch(err){$("bandStatus").textContent=err.message}};
+async function forceCheckout(id){const reason=prompt("Reason for manual correction:");if(!reason)return;try{await api(`/api/visits/${id}/force-checkout`,{method:"POST",body:JSON.stringify({reason})});refreshAll()}catch(e){alert(e.message)}}
+function showMemberForm(){$("memberForm").classList.toggle("hidden")}
+$("memberSearch").onsubmit=e=>{e.preventDefault();loadMembers().catch(e=>alert(e.message))};
+function assignCard(member) {
+  const button=document.createElement("button");
+  button.textContent="Assign card";
+  button.className="secondary";
+  button.onclick=async()=>{
+    const uid=prompt("Permanent card UID for "+member.full_name);
+    if(!uid)return;
+    try{await api("/api/members/"+member.id+"/assign-rfid",{method:"POST",body:JSON.stringify({uid})});await loadMembers()}catch(e){alert(e.message)}
+  };
+  return button;
+}
+async function loadMembers() {
+  const {members} = await api("/api/members?search="+encodeURIComponent($("query").value));
+  renderRows("membersBody", members.map(m => [
+    m.member_code, m.full_name, badge(m.effective_status),
+    [m.membership_start || "-", m.membership_end || "-"].join(" to "),
+    m.rfid_uid || "-", assignCard(m)
+  ]));
+}
+async function createMember(){try{await api("/api/members",{method:"POST",body:JSON.stringify({member_code:$("mCode").value,full_name:$("mName").value,membership_start:$("mStart").value||null,membership_end:$("mEnd").value||null,contact_number:$("mContact").value})});$("memberForm").classList.add("hidden");loadMembers()}catch(e){alert(e.message)}}
+async function loadWalkins() {
+  const [c, w] = await Promise.all([api("/api/rfid/temp-cards"), api("/api/walkins")]);
+  const select=$("wUid"); const previous=select.value; select.replaceChildren(new Option("Choose a card","")); for(const card of c.cards.filter(x=>x.card_status==="AVAILABLE")) select.add(new Option(card.uid,card.uid)); select.value=previous;
+  renderRows("tempCardsBody", c.cards.map(x => [x.uid, x.card_status, x.assigned_to || "-"]));
+  renderRows("walkinsBody", w.walkins.map(x => [x.full_name, x.rfid_uid || "-", fmt(x.created_at)]));
+}
+async function registerTemp(){try{await api("/api/rfid/temp-cards",{method:"POST",body:JSON.stringify({uid:$("tempUid").value})});$("tempUid").value="";loadWalkins()}catch(e){alert(e.message)}}
+async function createWalkin(){try{await api("/api/walkins",{method:"POST",body:JSON.stringify({full_name:$("wName").value,contact_number:$("wContact").value,temp_uid:$("wUid").value})});$("wName").value="";$("wContact").value="";$("wUid").value="";loadWalkins()}catch(e){alert(e.message)}}
+(async()=>{try{const j=await api("/api/auth/me");showApp(j.user);refreshAll()}catch{showLogin()}})();
+setInterval(()=>{if(!$("app").classList.contains("hidden"))refreshAll()},15000);
+</script>
+</body>
+</html>
