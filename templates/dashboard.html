@@ -176,31 +176,66 @@ $("loginForm").onsubmit=async e=>{e.preventDefault();$("loginError").textContent
 $("logoutBtn").onclick=async()=>{await fetch("/api/auth/logout",{method:"POST",credentials:"same-origin"});location.reload()};
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button").forEach(x=>x.classList.remove("active"));b.classList.add("active");["monitor","members","walkins"].forEach(v=>$(v).classList.toggle("hidden",v!==b.dataset.view)); if(b.dataset.view==="members")loadMembers();if(b.dataset.view==="walkins")loadWalkins()});
 
-async function refreshAll(){
-  try{
-    const [o,c,n,u,a,h]=await Promise.all([api("/api/occupancy"),api("/api/comfort/latest"),api("/api/nodes"),api("/api/occupants/current"),api("/api/activity/recent"),api("/api/comfort/history?hours=24&limit=100")]);
-    $("occupancy").textContent=o.occupancy;$("crowd").textContent=o.crowd_status;$("crowd").className="badge "+o.crowd_status;$("thresholds").textContent=`Low ≤ ${o.thresholds.low_max}; Moderate ≤ ${o.thresholds.moderate_max}`;
-    if(c.reading===null){$("tempF").textContent="No data";$("tempC").textContent="";$("humidity").textContent="—"}else{$("tempF").textContent=c.temperature_f+" °F";$("tempC").textContent=c.temperature_c+" °C";$("humidity").textContent=c.humidity+" %";$("readingAt").textContent=fmt(c.recorded_at)}
-    renderRows("nodesBody", n.nodes.map(x => [
-      x.node_code, x.location, badge(x.node_status), fmt(x.last_seen_at)
-    ]));
-    renderRows("occupantsBody", u.occupants.map(x => [
-      x.name, x.type, fmt(x.check_in_at), correctionButton(x.visit_id)
-    ]));
-    renderRows("activityBody", a.activity.map(x => [
-      x.result, x.message, fmt(x.scanned_at)
-    ]));
-    drawChart(h.readings);
-    if(!$("bandLow").value){$("bandLow").value=o.thresholds.low_max;$("bandMed").value=o.thresholds.moderate_max;}
-    const notices=await api("/api/alerts");
+// Patch 02: independent refresh groups, one in-flight request per group.
+const groups = {
+  live: {label:"Live transactions", interval:3000, run:refreshLive},
+  facility: {label:"Facility", interval:15000, run:refreshFacility},
+  history: {label:"History", interval:60000, run:refreshHistory}
+};
+function renderSync(){
+  $("sync").textContent=Object.values(groups).map(g=>{
+    const stamp=g.lastSuccess ? g.lastSuccess.toLocaleTimeString() : "not yet received";
+    return `${g.label}: ${g.failed ? "stale/unavailable (last success: "+stamp+")" : g.lastSuccess ? "updated "+stamp : "waiting"}`;
+  }).join(" | ");
+}
+async function pollApi(url){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),8000);
+  try{return await api(url,{cache:"no-store",signal:controller.signal});}
+  finally{clearTimeout(timer);}
+}
+async function refreshLive(){
+  const o=await pollApi("/api/dashboard/live");
+  $("occupancy").textContent=o.occupancy;$("crowd").textContent=o.crowd_status;$("crowd").className="badge "+o.crowd_status;$("thresholds").textContent=`Low ≤ ${o.thresholds.low_max}; Moderate ≤ ${o.thresholds.moderate_max}`;
+  renderRows("occupantsBody",o.occupants.map(x=>[x.name,x.type,fmt(x.check_in_at),correctionButton(x.visit_id)]));
+  renderRows("activityBody",o.activity.map(x=>[x.result,x.message,fmt(x.scanned_at)]));
+  if(!$("bandLow").value){$("bandLow").value=o.thresholds.low_max;$("bandMed").value=o.thresholds.moderate_max;}
+}
+async function refreshFacility(){
+  const results=await Promise.allSettled([pollApi("/api/comfort/latest"),pollApi("/api/nodes"),pollApi("/api/alerts")]);
+  const [c,n,notices]=results.map(r=>r.status==="fulfilled"?r.value:null);
+  if(c){
+    if(c.reading===null){$("tempF").textContent="No data";$("tempC").textContent="";$("humidity").textContent="—";$("readingAt").textContent="";}
+    else{$("tempF").textContent=c.temperature_f+" °F";$("tempC").textContent=c.temperature_c+" °C";$("humidity").textContent=c.humidity+" %";$("readingAt").textContent=fmt(c.recorded_at);}
+  }
+  if(n)renderRows("nodesBody",n.nodes.map(x=>[x.node_code,x.location,badge(x.node_status),fmt(x.last_seen_at)]));
+  if(notices){
     $("alertStatus").textContent=notices.alerts.length ? notices.alerts.length+" awaiting review" : "No open alerts";
     renderRows("alertBody",notices.alerts.map(a=>{
       const button=document.createElement("button");button.textContent="Acknowledge";
-      button.onclick=async()=>{try{await api("/api/alerts/"+a.id+"/ack",{method:"POST"});await refreshAll()}catch(err){$("alertStatus").textContent=err.message}};
+      button.onclick=async()=>{try{await api("/api/alerts/"+a.id+"/ack",{method:"POST"});await refreshGroup("facility",true)}catch(err){$("alertStatus").textContent=err.message}};
       return [fmt(a.created_at),a.message,button];
     }));
-     $("sync").textContent="Updated at "+new Date().toLocaleTimeString();
-  }catch(e){$("sync").textContent="Refresh failed. Displayed readings may be stale."}
+  }
+  if(results.some(r=>r.status==="rejected"))throw Error("One or more facility requests failed");
+}
+async function refreshHistory(){
+  const h=await pollApi("/api/comfort/history?hours=24&limit=100");
+  drawChart(h.readings);
+}
+function refreshGroup(name,force=false){
+  const g=groups[name];
+  if($("app").classList.contains("hidden"))return Promise.resolve();
+  if(g.inflight)return force ? g.inflight.then(()=>refreshGroup(name)) : g.inflight;
+  g.inflight=(async()=>{
+    try{await g.run();g.lastSuccess=new Date();g.failed=false;}
+    catch(e){g.failed=true;}
+    finally{g.inflight=null;renderSync();}
+  })();
+  return g.inflight;
+}
+async function refreshAll(){
+  await Promise.all(Object.keys(groups).map(name=>refreshGroup(name,true)));
 }
 
 function plotReadings(canvas, points, field, unit) {
@@ -221,7 +256,7 @@ function plotReadings(canvas, points, field, unit) {
 }
 function drawChart(rows){ plotReadings($('chart'),rows,'temperature_f','°F'); }
 $("bandForm").onsubmit=async e=>{e.preventDefault();try{await api("/api/settings/crowd",{method:"PUT",body:JSON.stringify({low_max:Number($("bandLow").value),moderate_max:Number($("bandMed").value)})});$("bandStatus").textContent="Bands updated";await refreshAll()}catch(err){$("bandStatus").textContent=err.message}};
-async function forceCheckout(id){const reason=prompt("Reason for manual correction:");if(!reason)return;try{await api(`/api/visits/${id}/force-checkout`,{method:"POST",body:JSON.stringify({reason})});refreshAll()}catch(e){alert(e.message)}}
+async function forceCheckout(id){const reason=prompt("Reason for manual correction:");if(!reason)return;try{await api(`/api/visits/${id}/force-checkout`,{method:"POST",body:JSON.stringify({reason})});await refreshGroup("live",true)}catch(e){alert(e.message)}}
 function showMemberForm(){$("memberForm").classList.toggle("hidden")}
 $("memberSearch").onsubmit=e=>{e.preventDefault();loadMembers().catch(e=>alert(e.message))};
 function assignCard(member) {
@@ -253,7 +288,10 @@ async function loadWalkins() {
 async function registerTemp(){try{await api("/api/rfid/temp-cards",{method:"POST",body:JSON.stringify({uid:$("tempUid").value})});$("tempUid").value="";loadWalkins()}catch(e){alert(e.message)}}
 async function createWalkin(){try{await api("/api/walkins",{method:"POST",body:JSON.stringify({full_name:$("wName").value,contact_number:$("wContact").value,temp_uid:$("wUid").value})});$("wName").value="";$("wContact").value="";$("wUid").value="";loadWalkins()}catch(e){alert(e.message)}}
 (async()=>{try{const j=await api("/api/auth/me");showApp(j.user);refreshAll()}catch{showLogin()}})();
-setInterval(()=>{if(!$("app").classList.contains("hidden"))refreshAll()},15000);
+for(const [name,g] of Object.entries(groups)){
+  setInterval(()=>{if(!document.hidden)refreshGroup(name)},g.interval);
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshAll()});
 </script>
 </body>
 </html>

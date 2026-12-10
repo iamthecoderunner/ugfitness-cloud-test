@@ -575,6 +575,48 @@ def rfid_scan():
 # MONITORING APIS
 # ============================================================
 
+@app.get("/api/dashboard/live")
+@require_auth
+def dashboard_live():
+    # Use one read-only snapshot so the displayed count and occupant rows agree.
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;")
+            cur.execute(
+                """
+                SELECT v.id, v.check_in_at, m.member_code, m.full_name, w.full_name,
+                       CASE WHEN v.member_id IS NOT NULL THEN 'MEMBER' ELSE 'WALK_IN' END
+                FROM visits v
+                LEFT JOIN members m ON m.id=v.member_id
+                LEFT JOIN walkins w ON w.id=v.walkin_id
+                WHERE v.visit_status='OPEN'
+                ORDER BY v.check_in_at DESC, v.id DESC;
+                """
+            )
+            occupants = [{
+                "visit_id": r[0], "check_in_at": iso(r[1]), "member_code": r[2],
+                "name": r[3] if r[5] == "MEMBER" else r[4], "type": r[5],
+            } for r in cur.fetchall()]
+            current = len(occupants)
+            status, low_max, moderate_max = crowd_status(cur, current)
+            cur.execute(
+                """
+                SELECT e.id, e.result_code, e.message, e.scanned_at, n.node_code
+                FROM rfid_scan_events e
+                LEFT JOIN iot_nodes n ON n.id=e.node_id
+                ORDER BY e.scanned_at DESC, e.id DESC LIMIT 20;
+                """
+            )
+            activity = [{"id": r[0], "result": r[1], "message": r[2],
+                         "scanned_at": iso(r[3]), "node_code": r[4]}
+                        for r in cur.fetchall()]
+    response = jsonify(status="ok", occupancy=current, crowd_status=status,
+                       thresholds={"low_max": low_max, "moderate_max": moderate_max},
+                       occupants=occupants, activity=activity)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/api/occupancy")
 @require_auth
 def occupancy():
