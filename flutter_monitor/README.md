@@ -21,4 +21,19 @@ The default HTTPS target is the existing Azure application. For authorized isola
 
 ## Cloud build status
 
-Flutter analysis, eight API and widget tests and debug Dart bundle compilation passed with Flutter 3.38.6 and Dart 3.10.7. APK packaging reached Gradle `:app:checkDebugAarMetadata` and received HTTP 403 from `https://storage.googleapis.com/download.flutter.io` while resolving `flutter_embedding_debug` and the `armeabi_v7a_debug`, `arm64_v8a_debug` and `x86_64_debug` artifacts for version `1.0.0-78fc3012e45889657f72359b005af7beac47ba3d`. Use a build environment with approved access to that repository or an approved cache of the exact artifacts.
+Flutter analysis, nine API and widget tests and Dart debug bundle compilation passed with Flutter 3.38.6 and Dart 3.10.7. Gradle's `:app:checkDebugAarMetadata` requires `flutter_embedding_debug`, `armeabi_v7a_debug`, `arm64_v8a_debug` and `x86_64_debug` for version `1.0.0-78fc3012e45889657f72359b005af7beac47ba3d`. The current Cloud proxy returns HTTP 403 for the repository, and the prepared Gradle cache lacks those artifacts.
+
+In the running development environment's **Network access → Restricted → Allowed hosts**, add the exact hostname `storage.googleapis.com` and retain the **Package managers** preset. The settings field applies per hostname. Gradle requests the approved path `https://storage.googleapis.com/download.flutter.io` over HTTPS. An approved cache of those exact Maven artifacts is also suitable.
+
+## Verify the APK
+
+```sh
+apk=build/app/outputs/flutter-apk/app-debug.apk
+android_tools="$ANDROID_HOME/build-tools/36.0.0"
+"$android_tools/apksigner" verify "$apk"
+"$android_tools/aapt" dump badging "$apk"
+"$android_tools/aapt" dump xmltree "$apk" AndroidManifest.xml
+sha256sum "$apk"
+```
+
+Confirm package `ph.ugfitness.monitor`, the Internet permission and disabled cleartext traffic. Review the build inputs and inspected package for embedded credentials or private keys before distribution. The production URL is public application configuration. The app obtains staff credentials at sign-in and holds the issued staff token in memory.

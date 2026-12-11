@@ -140,11 +140,19 @@ final class MonitorApi {
   final Duration timeout;
 
   Future<FacilitySnapshot> refresh({StaffSession? staff}) async {
-    final results = await Future.wait([
-      _request('/api/floor?view=remote'),
-      if (staff != null) _request('/api/nodes', staff: staff),
-    ]);
+    MonitorFailure? expiredStaff;
     try {
+      final results = await Future.wait([
+        _request('/api/floor?view=remote'),
+        if (staff != null)
+          _request('/api/nodes', staff: staff).onError<MonitorFailure>((
+            failure,
+            stack,
+          ) {
+            if (failure.sessionEnded) expiredStaff = failure;
+            Error.throwWithStackTrace(failure, stack);
+          }),
+      ]);
       final devices = staff == null
           ? <DeviceStatus>[]
           : (results[1]['nodes'] as List<dynamic>)
@@ -157,6 +165,8 @@ final class MonitorApi {
         DateTime.now(),
         devices: devices,
       );
+    } on MonitorFailure catch (failure) {
+      throw expiredStaff ?? failure;
     } on FormatException {
       throw const MonitorFailure('The facility response was incomplete.');
     } on TypeError {

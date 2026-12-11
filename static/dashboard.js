@@ -20,6 +20,7 @@ let sessionGeneration = 0;
 let activeView = "monitor";
 let historyData = null;
 let sampleTime = null;
+let bandsDirty = false;
 
 function renderRows(id, rows, emptyMessage = "No records") {
   const body = $(id);
@@ -103,6 +104,7 @@ function showLogin(message = "") {
     $("memberFormTitle").textContent = "";
     $("wUid").replaceChildren();
     editingMember = assigningMember = reasonOperation = null;
+    bandsDirty = false;
     memberSearchVersion++;
     walkinListVersion++;
     historyData = sampleTime = null;
@@ -276,7 +278,7 @@ async function refreshLive(current) {
   renderRows("activityBody", snapshot.activity.map(event => [
     badge(event.result, event.result.replaceAll("_", " ")), event.message, fmt(event.scanned_at)
   ]), "No RFID activity recorded.");
-  if (!$("bandLow").value) {
+  if (!bandsDirty) {
     $("bandLow").value = snapshot.thresholds.low_max;
     $("bandMed").value = snapshot.thresholds.moderate_max;
   }
@@ -429,26 +431,30 @@ function drawChart(canvas, field, unit, summaryId) {
 const chartResize = new ResizeObserver(drawCharts);
 chartResize.observe($("temperatureChart"));
 
+$("bandForm").oninput = () => { bandsDirty = true; };
 $("bandForm").onsubmit = async event => {
   event.preventDefault();
   $("saveBands").disabled = true;
+  $("bandLow").disabled = $("bandMed").disabled = true;
   try {
     await api("/api/settings/crowd", {
       method: "PUT", body: JSON.stringify({low_max: Number($("bandLow").value), moderate_max: Number($("bandMed").value)}),
     });
+    bandsDirty = false;
     $("bandStatus").textContent = "Advisory bands saved.";
     await refreshGroup("live", true);
   } catch (error) {
     $("bandStatus").textContent = error.message;
   } finally {
     $("saveBands").disabled = false;
+    $("bandLow").disabled = $("bandMed").disabled = false;
   }
 };
 
 let reasonOperation = null;
-function showReasonDialog(title, help, path, notice, success, refresh) {
+function showReasonDialog(title, help, path, notice, success, refresh, fields = {}) {
   if ($("saveReason").disabled) return;
-  reasonOperation = {path, notice, success, refresh};
+  reasonOperation = {path, notice, success, refresh, fields};
   $("reasonForm").reset();
   $("reasonTitle").textContent = title;
   $("reasonHelp").textContent = help;
@@ -461,7 +467,9 @@ $("reasonForm").onsubmit = async event => {
   $("saveReason").disabled = true;
   $("reasonError").textContent = "";
   try {
-    await api(operation.path, {method: "POST", body: JSON.stringify({reason: $("operationReason").value})});
+    await api(operation.path, {
+      method: "POST", body: JSON.stringify({...operation.fields, reason: $("operationReason").value})
+    });
     $("reasonDialog").close();
     $(operation.notice).textContent = operation.success;
     await operation.refresh();
@@ -615,7 +623,8 @@ async function loadWalkins() {
       card.card_status === "ASSIGNED" && !card.checked_in
         ? actionButton("Release unused", () => showReasonDialog(
           "Release unused card", "Unassign " + card.uid + " from " + card.assigned_to + ".",
-          "/api/rfid/temp-cards/" + card.id + "/release", "tempNotice", "Card released.", loadWalkins
+          "/api/rfid/temp-cards/" + card.id + "/release", "tempNotice", "Card released.", loadWalkins,
+          {walkin_id: card.assigned_walkin_id}
         ))
         : card.checked_in ? "Checked in" : ""
     ]));

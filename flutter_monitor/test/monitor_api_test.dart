@@ -109,6 +109,41 @@ void main() {
     },
   );
 
+  test(
+    'a failed public request cannot hide an expired staff session',
+    () async {
+      final nodes = Completer<http.Response>();
+      final api = MonitorApi(
+        base,
+        client: MockClient(
+          (request) async => switch (request.url.path) {
+            '/api/auth/login' => jsonResponse({
+              'token': 'fixture-token',
+              'user': {'full_name': 'Synthetic Staff'},
+            }),
+            '/api/nodes' => await nodes.future,
+            _ => jsonResponse({}, 503),
+          },
+        ),
+      );
+      addTearDown(api.dispose);
+      final staff = await api.signIn('staff', 'synthetic password');
+      final expected = expectLater(
+        api.refresh(staff: staff),
+        throwsA(
+          isA<MonitorFailure>().having(
+            (e) => e.sessionEnded,
+            'session ended',
+            true,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      nodes.complete(jsonResponse({}, 401));
+      await expected;
+    },
+  );
+
   test('requires HTTPS and refuses redirects', () async {
     expect(
       () => MonitorApi(Uri.parse('http://fixture.example')),

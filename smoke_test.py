@@ -1,97 +1,140 @@
+"""Check the deployed web release with a staff session and optional isolated heartbeat."""
+
+from http.cookiejar import CookieJar
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
-from http.cookiejar import CookieJar
-
-BASE = os.environ.get("BASE_URL", "").rstrip("/")
-username = os.environ.get("SMOKE_USERNAME")
-password = os.environ.get("SMOKE_PASSWORD")
-device_key = os.environ.get("DEVICE_API_KEY")
-node_code = os.environ.get("SMOKE_NODE_CODE")
-
-if not BASE or not username or not password:
-    raise SystemExit("Set BASE_URL, SMOKE_USERNAME, and SMOKE_PASSWORD.")
-if bool(device_key) != bool(node_code):
-    raise SystemExit("Set both DEVICE_API_KEY and SMOKE_NODE_CODE to enable the staging heartbeat.")
-
-jar = CookieJar()
-opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-
-def call(path, method="GET", body=None, headers=None):
-    data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(
-        BASE + path,
-        data=data,
-        method=method,
-        headers={"Content-Type": "application/json", **(headers or {})},
-    )
-    try:
-        with opener.open(req, timeout=20) as r:
-            raw = r.read().decode()
-            return r.status, json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode()
-        try:
-            payload = json.loads(raw)
-        except Exception:
-            payload = {"raw": raw}
-        return e.code, payload
-
-counts = {"passed": 0, "failed": 0, "skipped": 0}
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 
-def check(label, ok, detail):
-    print(("[PASS] " if ok else "[FAIL] ") + label + " -> " + str(detail))
-    counts["passed" if ok else "failed"] += 1
-    return ok
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
-passed = True
-for path, marker in (("/", "loginBox"), ("/floor", "/api/floor")):
-    with opener.open(BASE + path, timeout=20) as page:
-        passed &= check(path, page.status == 200 and marker in page.read().decode(), page.status)
 
-code, body = call("/api/health")
-passed &= check("health", code == 200 and body.get("status") == "ok", code)
+def run_smoke(base, username, password, *, revision=None, device_key=None, node_code=None):
+    base = base.rstrip("/")
+    target = urlsplit(base)
+    if target.scheme != "https" or not target.hostname or target.username is not None or target.path or target.query or target.fragment:
+        raise ValueError("Use the exact HTTPS origin for smoke checks.")
+    if not username or not password or bool(device_key) != bool(node_code):
+        raise ValueError("Provide staff credentials and provide the optional device key and node together.")
 
-code, body = call("/api/ready")
-passed &= check("database readiness", code == 200 and body.get("status") == "ok", code)
+    opener = build_opener(HTTPCookieProcessor(CookieJar()), NoRedirects())
+    counts = {"passed": 0, "failed": 0, "skipped": 0}
 
-code, body = call("/api/floor")
-passed &= check("anonymous floor display privacy", code == 200 and set(body) == {"people","crowd","celsius","humidity","sample_label","feedback"}, code)
-code, body = call("/api/alerts")
-passed &= check("anonymous alert access denied", code == 401, code)
-code, body = call("/api/occupancy")
-passed &= check("anonymous monitoring denied", code == 401, code)
-code, body = call("/api/node-heartbeat", "POST", {})
-passed &= check("anonymous heartbeat denied", code == 401, code)
-
-code, body = call("/api/auth/login", "POST", {"username": username, "password": password})
-passed &= check("login", code == 200 and body.get("status") == "ok", code)
-for path in ["/api/occupancy", "/api/nodes", "/api/comfort/latest", "/api/occupants/current", "/api/activity/recent", "/api/comfort/history", "/api/alerts"]:
-    code, body = call(path)
-    valid = code == 200 and isinstance(body, dict) and body.get("status") == "ok"
-    if path == "/api/alerts" and valid:
-        alerts = body.get("alerts")
-        valid = isinstance(alerts, list) and all(
-            isinstance(alert, dict)
-            and isinstance(alert.get("id"), int)
-            and alert.get("severity") in ("INFO", "WARNING", "CRITICAL")
-            and isinstance(alert.get("message"), str)
-            and isinstance(alert.get("created_at"), str)
-            for alert in alerts
+    def get_response(path, method="GET", body=None, headers=None):
+        req = Request(
+            base + path,
+            data=json.dumps(body).encode() if body is not None else None,
+            method=method,
+            headers={"Content-Type": "application/json", **(headers or {})},
         )
-    passed &= check(path, valid, code)
+        try:
+            with opener.open(req, timeout=15) as response:
+                return response.status, response.read(2_000_000)
+        except HTTPError as error:
+            error.close()
+            return error.code, b""
+        except (URLError, TimeoutError):
+            return 0, b""
 
-if device_key:
-    code, body = call(
-        "/api/node-heartbeat", "POST", {"node_code": node_code}, {"X-Device-Key": device_key}
+    def call(path, method="GET", body=None, headers=None):
+        code, raw = get_response(path, method, body, headers)
+        try:
+            data = json.loads(raw)
+        except (UnicodeDecodeError, ValueError):
+            data = {}
+        return code, data if isinstance(data, dict) else {}
+
+    def check(label, ok, code):
+        counts["passed" if ok else "failed"] += 1
+        print(("[PASS] " if ok else "[FAIL] ") + label + " → " + str(code))
+
+    for path, marker in (
+        ("/", b"loginBox"), ("/floor", b"/api/floor"),
+        ("/static/dashboard.js", b"/api/dashboard/live"), ("/static/floor.js", b"snapshot"),
+        ("/static/dashboard.css", b".badge"), ("/static/floor.css", b"#people"),
+    ):
+        code, raw = get_response(path)
+        check(path, code == 200 and marker in raw, code)
+
+    code, health = call("/api/health")
+    healthy = code == 200 and health.get("status") == "ok" and (
+        revision is None or health.get("revision") == revision
     )
-    passed &= check("staging device heartbeat", code == 200 and body.get("node_code") == node_code, code)
-else:
-    print("[SKIP] Device heartbeat requires a dedicated staging node.")
-    counts["skipped"] += 1
+    check("health and release identity", healthy, code)
+    if revision is not None and not healthy:
+        print(f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped")
+        return False
+    code, body = call("/api/ready")
+    check("database readiness", code == 200 and body.get("status") == "ok", code)
 
-print(f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped")
-sys.exit(0 if passed else 1)
+    floor_fields = {"people", "crowd", "celsius", "humidity", "sample_label"}
+    code, body = call("/api/floor")
+    check("anonymous floor display privacy", code == 200 and set(body) == floor_fields | {"feedback"}, code)
+    code, body = call("/api/floor?view=remote")
+    check("remote Android feed privacy", code == 200 and set(body) == floor_fields | {
+        "sample_age_seconds", "recorded_at",
+    }, code)
+    for path in ("/api/alerts", "/api/occupancy", "/api/dashboard/live"):
+        code, _ = call(path)
+        check("anonymous " + path, code == 401, code)
+
+    code, body = call("/api/auth/login", "POST", {"username": username, "password": password})
+    csrf = body.get("csrf_token")
+    check("staff login", code == 200 and body.get("status") == "ok", code)
+    for path in ("/api/occupancy", "/api/nodes", "/api/comfort/latest", "/api/occupants/current",
+                 "/api/activity/recent", "/api/comfort/history", "/api/alerts", "/api/dashboard/live"):
+        code, body = call(path)
+        valid = code == 200 and body.get("status") == "ok"
+        if path == "/api/alerts":
+            alerts = body.get("alerts")
+            valid = valid and isinstance(alerts, list) and all(
+                isinstance(alert, dict)
+                and type(alert.get("id")) is int
+                and alert.get("severity") in ("INFO", "WARNING", "CRITICAL")
+                and isinstance(alert.get("message"), str)
+                and isinstance(alert.get("created_at"), str)
+                for alert in alerts
+            )
+        if path == "/api/dashboard/live":
+            occupants = body.get("occupants")
+            valid = valid and isinstance(occupants, list) and body.get("occupancy") == len(occupants)
+        check(path, valid, code)
+
+    code, _ = call("/api/auth/logout", "POST", headers={"X-CSRF-Token": csrf} if isinstance(csrf, str) else {})
+    check("staff logout", code == 200, code)
+    code, _ = call("/api/auth/me")
+    check("session cleared", code == 401, code)
+
+    if device_key:
+        code, _ = call("/api/node-heartbeat", "POST", {})
+        check("anonymous heartbeat denied", code == 401, code)
+        code, body = call(
+            "/api/node-heartbeat", "POST", {"node_code": node_code}, {"X-Device-Key": device_key}
+        )
+        check("isolated device heartbeat", code == 200 and body.get("node_code") == node_code, code)
+    else:
+        print("[SKIP] Device heartbeat requires a dedicated staging node.")
+        counts["skipped"] += 1
+
+    print(f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped")
+    return counts["failed"] == 0
+
+
+if __name__ == "__main__":
+    try:
+        passed = run_smoke(
+            os.environ.get("BASE_URL", ""),
+            os.environ.get("SMOKE_USERNAME"),
+            os.environ.get("SMOKE_PASSWORD"),
+            revision=os.environ.get("SMOKE_REVISION"),
+            device_key=os.environ.get("DEVICE_API_KEY"),
+            node_code=os.environ.get("SMOKE_NODE_CODE"),
+        )
+    except ValueError as error:
+        sys.exit(str(error))
+    sys.exit(0 if passed else 1)

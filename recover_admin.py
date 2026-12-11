@@ -16,23 +16,25 @@ class RecoveryError(Exception):
 
 def connection_settings(host, database, port, env):
     target = (env.get("DBHOST"), env.get("DBNAME"), env.get("DBPORT", "5432"))
-    if target != (host, database, str(port)) or env.get("PGHOSTADDR"):
+    if target != (host, database, str(port)) or env.get("PGHOSTADDR") or env.get("PGSERVICE"):
         raise RecoveryError("The selected host, database, and port must match the configured target.")
     if not host or "," in host or not database or not 1 <= port <= 65535:
         raise RecoveryError("Specify a single database host and a valid port.")
-    if not env.get("DBUSER") or not env.get("DBPASSWORD"):
-        raise RecoveryError("Configure DBUSER and DBPASSWORD privately for the authorized database login.")
+    user = env.get("DBUSER") or env.get("PGUSER")
+    if not user:
+        raise RecoveryError("Configure DBUSER or PGUSER privately for the authorized database login.")
 
     settings = {
         "host": host,
         "dbname": database,
         "port": port,
-        "user": env["DBUSER"],
-        "password": env["DBPASSWORD"],
+        "user": user,
         "sslmode": "verify-full",
         "sslrootcert": env.get("PGSSLROOTCERT", "system"),
         "connect_timeout": 5,
     }
+    if env.get("DBPASSWORD"):
+        settings["password"] = env["DBPASSWORD"]
     if host.startswith("/") or host in {"127.0.0.1", "::1", "localhost"}:
         if env.get("SSLMODE") == "disable":
             settings["sslmode"] = "disable"
@@ -42,7 +44,7 @@ def connection_settings(host, database, port, env):
 
 def find_admin(conn, username):
     row = conn.execute(
-        "SELECT id, role, active, updated_at FROM users WHERE username=%s;",
+        "SELECT id, role, active, xmin::text FROM users WHERE username=%s;",
         (username,),
     ).fetchone()
     if not row or row[1] != "ADMIN" or not row[2]:
@@ -62,16 +64,16 @@ def private_password():
     return password
 
 
-def reset_password(conn, username, account_id, updated_at, password):
+def reset_password(conn, username, account_id, row_version, password):
     password_hash = generate_password_hash(password)
     with conn.transaction():
         row = conn.execute(
             """
             SELECT password_hash FROM users
-            WHERE id=%s AND username=%s AND role='ADMIN' AND active AND updated_at=%s
+            WHERE id=%s AND username=%s AND role='ADMIN' AND active AND xmin::text=%s
             FOR UPDATE;
             """,
-            (account_id, username, updated_at),
+            (account_id, username, row_version),
         ).fetchone()
         if not row:
             raise RecoveryError("The administrator changed during recovery. Confirm the account again.")
@@ -105,12 +107,12 @@ def main():
     try:
         settings = connection_settings(args.host, args.database, args.port, os.environ)
         with psycopg.connect(**settings, autocommit=True) as conn:
-            account_id, updated_at = find_admin(conn, args.username)
+            account_id, row_version = find_admin(conn, args.username)
             confirmation = f"RESET {args.host}:{args.port}/{args.database} #{account_id}"
             print(f"Administrator {args.username!r} (ID {account_id})")
             if input(f"Type {confirmation!r} to continue: ") != confirmation:
                 raise RecoveryError("Recovery confirmation did not match.")
-            reset_password(conn, args.username, account_id, updated_at, private_password())
+            reset_password(conn, args.username, account_id, row_version, private_password())
     except RecoveryError as exc:
         raise SystemExit(str(exc)) from None
     except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):

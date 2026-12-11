@@ -65,6 +65,8 @@ class AuthTests(PostgreSQLTest):
         for headers in ({}, {"X-CSRF-Token": "invalid"}):
             response = self.request("POST", "/api/members", json=payload, csrf=False, headers=headers)
             self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.request("POST", "/api/members", json=payload, csrf=False,
+                                     headers={"Authorization": "Bearer invalid"}).status_code, 401)
         self.assertEqual(self.request("GET", "/api/members").json["members"], [])
         self.assertEqual(self.request("POST", "/api/members", json=payload).status_code, 201)
         token = login.json["token"]
@@ -133,6 +135,23 @@ class AuthTests(PostgreSQLTest):
         self.assertEqual(self.request("GET", "/api/auth/me").status_code, 401)
         self.assertEqual(self.request("GET", "/api/auth/me",
                                      headers={"Authorization": f"bearer {token}"}).status_code, 401)
+
+    def test_existing_cookie_and_bearer_follow_the_current_role(self):
+        token = self.login("admin").json["token"]
+        with self.connect() as conn:
+            conn.execute("UPDATE users SET role='STAFF' WHERE id=%s", (self.admin_id,))
+        for headers in ({}, {"Authorization": f"Bearer {token}"}):
+            self.assertEqual(self.request("GET", "/api/auth/me", headers=headers).json["user"]["role"], "STAFF")
+            self.assertEqual(self.request("GET", "/api/audit/recent", headers=headers).status_code, 403)
+
+    def test_recovery_refuses_a_password_changed_without_timestamp_update(self):
+        with self.connect(autocommit=True) as conn:
+            account_id, revision = find_admin(conn, "admin")
+            changed = backend.generate_password_hash("New synthetic password from another operator")
+            conn.execute("UPDATE users SET password_hash=%s WHERE id=%s", (changed, account_id))
+            with self.assertRaises(RecoveryError):
+                reset_password(conn, "admin", account_id, revision, "Different synthetic recovery password")
+            self.assertEqual(conn.execute("SELECT count(*) FROM audit_logs").fetchone()[0], 0)
 
     def test_recovery_rolls_back_if_audit_write_fails(self):
         with self.connect(autocommit=True) as conn:

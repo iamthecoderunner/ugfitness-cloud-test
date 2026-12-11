@@ -4,6 +4,7 @@ import re
 import secrets
 from datetime import date, datetime, timedelta
 from functools import wraps
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -324,7 +325,15 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"status": "ok", "service": "UG Fitness API"})
+    result = {"status": "ok", "service": "UG Fitness API"}
+    marker = Path(__file__).with_name("release_revision.txt")
+    try:
+        revision = marker.read_text(encoding="ascii").strip()
+    except (FileNotFoundError, UnicodeError):
+        revision = ""
+    if re.fullmatch(r"[0-9a-f]{40}", revision):
+        result["revision"] = revision
+    return jsonify(result)
 
 
 @app.get("/api/ready")
@@ -555,11 +564,12 @@ def rfid_scan():
                     WHERE uid IN (%s,%s) AND scanned_at > NOW()-INTERVAL '3 seconds'
                 ) OR EXISTS (
                     SELECT 1 FROM visits
-                    WHERE credential_id=%s AND exit_method='MANUAL'
+                    WHERE (credential_id=%s OR member_id=%s OR walkin_id=%s) AND exit_method='MANUAL'
                       AND check_out_at > NOW()-INTERVAL '3 seconds'
                 );
                 """,
-                (uid, compact_uid, credential[0] if credential else None),
+                (uid, compact_uid, credential[0] if credential else None,
+                 credential[3] if credential else None, credential[4] if credential else None),
             )
             if cur.fetchone()[0]:
                 return jsonify({"status": "ignored", "message": "Duplicate scan ignored"})
@@ -1227,7 +1237,11 @@ def temp_card_register():
 @app.post("/api/rfid/temp-cards/<int:card_id>/release")
 @require_roles("STAFF")
 def release_unused_temp_card(card_id):
-    reason = text_field(json_body().get("reason"), "Release reason", 500, required=True)
+    data = json_body()
+    reason = text_field(data.get("reason"), "Release reason", 500, required=True)
+    walkin_id = data.get("walkin_id")
+    if type(walkin_id) is not int or walkin_id <= 0:
+        raise BadRequest("Select the walk-in assignment to release.")
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT status, assigned_walkin_id FROM rfid_credentials
@@ -1236,9 +1250,9 @@ def release_unused_temp_card(card_id):
         card = cur.fetchone()
         if not card:
             return jsonify(status="error", message="Temporary card not found"), 404
-        if card[0] != "ASSIGNED" or not card[1]:
-            return jsonify(status="error", message="Temporary card has no pending assignment"), 409
-        cur.execute("SELECT 1 FROM visits WHERE walkin_id=%s AND visit_status='OPEN';", (card[1],))
+        if card != ("ASSIGNED", walkin_id):
+            return jsonify(status="error", message="The card assignment changed. Refresh Walk-ins and try again."), 409
+        cur.execute("SELECT 1 FROM visits WHERE walkin_id=%s AND visit_status='OPEN';", (walkin_id,))
         if cur.fetchone():
             return jsonify(status="error", message="Use checkout to close the open walk-in visit."), 409
         cur.execute(
@@ -1246,7 +1260,7 @@ def release_unused_temp_card(card_id):
             (card_id,),
         )
         audit(cur, request.current_user["id"], "TEMP_CARD_RELEASE", "rfid_credential", card_id,
-              f"Walk-in {card[1]}: {reason}")
+              f"Walk-in {walkin_id}: {reason}")
     return jsonify(status="ok")
 
 
@@ -1332,12 +1346,15 @@ def force_checkout(visit_id):
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            # Lock the credential before the visit, matching the RFID scan path.
+            # A legacy visit may reference a card that has since been replaced.
+            # Lock both historical and current cards before the visit, in ID order.
             cur.execute(
                 """
                 SELECT c.id FROM rfid_credentials c
                 JOIN visits v ON v.credential_id=c.id
-                WHERE v.id=%s FOR UPDATE OF c;
+                  OR (c.card_type='PERMANENT' AND c.status='ACTIVE' AND c.member_id=v.member_id)
+                  OR (c.card_type='TEMPORARY' AND c.status='ASSIGNED' AND c.assigned_walkin_id=v.walkin_id)
+                WHERE v.id=%s ORDER BY c.id FOR UPDATE OF c;
                 """,
                 (visit_id,),
             )
@@ -1346,7 +1363,7 @@ def force_checkout(visit_id):
                 UPDATE visits
                 SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='MANUAL'
                 WHERE id=%s AND visit_status='OPEN'
-                RETURNING credential_id, walkin_id;
+                RETURNING walkin_id;
                 """,
                 (visit_id,),
             )
@@ -1357,16 +1374,15 @@ def force_checkout(visit_id):
                     return jsonify({"status": "error", "message": "Visit is already closed"}), 409
                 return jsonify({"status": "error", "message": "Visit not found"}), 404
 
-            credential_id, walkin_id = row
-            if credential_id and walkin_id:
+            walkin_id = row[0]
+            if walkin_id:
                 cur.execute(
                     """
                     UPDATE rfid_credentials
                     SET status='AVAILABLE', assigned_walkin_id=NULL, updated_at=NOW()
-                    WHERE id=%s AND card_type='TEMPORARY' AND status='ASSIGNED'
-                      AND assigned_walkin_id=%s;
+                    WHERE card_type='TEMPORARY' AND status='ASSIGNED' AND assigned_walkin_id=%s;
                     """,
-                    (credential_id, walkin_id),
+                    (walkin_id,),
                 )
 
             cur.execute(

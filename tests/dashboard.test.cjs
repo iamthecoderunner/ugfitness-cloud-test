@@ -148,6 +148,26 @@ test("staff forms register, edit, renew, filter and assign member and walk-in ca
   await waitText(page, "#tempCardsBody", "AVAILABLE");
 });
 
+test("advisory fields follow polling and preserve unsaved edits", async t => {
+  const page = await signedIn(t, "admin");
+  const {csrf_token: csrf} = await (await page.request.get("/api/auth/me")).json();
+  const update = (low, moderate) => page.request.put("/api/settings/crowd", {
+    headers: {"X-CSRF-Token": csrf}, data: {low_max: low, moderate_max: moderate},
+  });
+  await page.waitForFunction(() => document.querySelector("#bandLow").value !== "");
+  assert.equal((await update(2, 7)).status(), 200);
+  await waitText(page, "#thresholds", "Low ≤ 2");
+  assert.equal(await page.locator("#bandLow").inputValue(), "2");
+  await page.locator("#bandLow").fill("3");
+  try {
+    assert.equal((await update(4, 9)).status(), 200);
+    await waitText(page, "#thresholds", "Low ≤ 4");
+    assert.equal(await page.locator("#bandLow").inputValue(), "3");
+  } finally {
+    assert.equal((await update(5, 10)).status(), 200);
+  }
+});
+
 test("polling serializes delayed reads, recovers from network failure and clears expired sessions", {timeout: 35000}, async t => {
   const page = await signedIn(t);
   const {csrf_token: csrf} = await (await page.request.get("/api/auth/me")).json();

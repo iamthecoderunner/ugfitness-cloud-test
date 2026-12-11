@@ -45,6 +45,14 @@ class RFIDTests(PostgreSQLTest):
         self.assertEqual(self.walkin().status_code, 409)
         self.assert_occupancy(0)
 
+    def test_installed_reader_wire_format_accepts_all_mfrc522_uid_lengths(self):
+        for uid in ("FA:CE:00:01", "FA:CE:00:00:00:00:02", "FA:CE:00:00:00:00:00:00:00:03"):
+            with self.subTest(uid=uid):
+                result = self.scan(uid)
+                self.assertEqual((result.status_code, result.json["result"], result.json["uid"]),
+                                 (404, "UNKNOWN_CARD", uid))
+        self.assert_occupancy(0)
+
     def test_walkin_checkout_releases_card_and_reuse_keeps_history(self):
         self.register_card()
         duplicate = self.request("POST", "/api/rfid/temp-cards", json={"uid": "face0001"})
@@ -90,12 +98,14 @@ class RFIDTests(PostgreSQLTest):
 
     def test_manual_checkout_requires_reason_releases_card_and_audits_once(self):
         card_id = self.register_card()
-        self.walkin()
+        walkin_id = self.walkin().json["walkin_id"]
         visit_id = self.scan(self.uid).json["visit_id"]
         path = f"/api/visits/{visit_id}/force-checkout"
         self.assertEqual(self.request("POST", path, json={"reason": "  "}).status_code, 400)
         release_path = f"/api/rfid/temp-cards/{card_id}/release"
-        self.assertEqual(self.request("POST", release_path, json={"reason": "Test"}).status_code, 409)
+        self.assertEqual(self.request("POST", release_path, json={
+            "walkin_id": walkin_id, "reason": "Test",
+        }).status_code, 409)
         self.assert_occupancy(1)
         self.expire_scan_cooldown()
         reason = {"reason": "Synthetic missed checkout"}
@@ -113,16 +123,81 @@ class RFIDTests(PostgreSQLTest):
 
     def test_release_unused_retains_walkin_and_writes_audit(self):
         card_id = self.register_card()
-        self.walkin()
+        walkin_id = self.walkin().json["walkin_id"]
         path = f"/api/rfid/temp-cards/{card_id}/release"
         self.assertEqual(self.request("POST", path, json={"reason": ["bad"]}).status_code, 400)
-        self.assertEqual(self.request("POST", path, json={"reason": "Walk-in canceled"}).status_code, 200)
+        self.assertEqual(self.request("POST", path, json={"reason": "Walk-in canceled"}).status_code, 400)
+        self.assertEqual(self.request("POST", path, json={
+            "walkin_id": walkin_id, "reason": "Walk-in canceled",
+        }).status_code, 200)
         self.assertEqual(self.walkin("Next visitor").status_code, 201)
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM walkins").fetchone()[0], 2)
             self.assertEqual(conn.execute("SELECT count(*) FROM visits").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT count(*) FROM audit_logs WHERE action='TEMP_CARD_RELEASE'")
                              .fetchone()[0], 1)
+
+    def test_stale_release_cannot_unassign_a_reused_card(self):
+        card_id = self.register_card()
+        first_id = self.walkin().json["walkin_id"]
+        path = f"/api/rfid/temp-cards/{card_id}/release"
+        request = {"walkin_id": first_id, "reason": "Synthetic cancellation"}
+        self.assertEqual(self.request("POST", path, json=request).status_code, 200)
+        second_id = self.walkin("Next visitor").json["walkin_id"]
+        self.assertEqual(self.request("POST", path, json=request).status_code, 409)
+        self.assertEqual(self.scan(self.uid).json["walkin"]["id"], second_id)
+        self.assert_occupancy(1)
+
+    def test_correction_of_legacy_visit_suppresses_scan_of_replacement_card(self):
+        member_id = self.request(
+            "POST", "/api/members", json={"full_name": "Fixture", "member_code": "LEGACY-REPLACEMENT"}
+        ).json["id"]
+        path = f"/api/members/{member_id}/assign-rfid"
+        self.assertEqual(self.request("POST", path, json={"uid": self.uid}).status_code, 200)
+        visit_id = self.scan(self.uid).json["visit_id"]
+        replacement = "FA:CE:00:02"
+        with self.connect() as conn:
+            # The baseline allowed replacing a card while an older visit remained open.
+            conn.execute("UPDATE rfid_credentials SET status='INACTIVE', member_id=NULL WHERE uid=%s",
+                         (self.uid,))
+            conn.execute("""INSERT INTO rfid_credentials(uid, card_type, status, member_id)
+                VALUES (%s, 'PERMANENT', 'ACTIVE', %s)""", (replacement, member_id))
+        self.assertEqual(self.request("POST", f"/api/visits/{visit_id}/force-checkout",
+                                      json={"reason": "Synthetic correction"}).status_code, 200)
+        self.assertEqual(self.scan(replacement).json["status"], "ignored")
+        self.assert_occupancy(0)
+
+    def test_rfid_checkout_and_staff_correction_leave_one_closed_walkin_visit(self):
+        self.register_card()
+        self.walkin()
+        visit_id = self.scan(self.uid).json["visit_id"]
+        self.expire_scan_cooldown()
+        token = self.login().json["token"]
+        fence = Barrier(2, timeout=5)
+
+        def scan():
+            fence.wait()
+            with backend.app.test_client() as client:
+                return client.post("/api/rfid-scan", base_url=self.base_url,
+                                   json={"uid": self.uid, "node_code": "RFID-01"},
+                                   headers={"X-Device-Key": "synthetic-node-key"}).json
+
+        def correct():
+            fence.wait()
+            with backend.app.test_client() as client:
+                return client.post(f"/api/visits/{visit_id}/force-checkout", base_url=self.base_url,
+                                   json={"reason": "Concurrent staff correction"},
+                                   headers={"Authorization": f"Bearer {token}"}).status_code
+
+        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}), ThreadPoolExecutor(2) as pool:
+            scan_result, correction = pool.submit(scan), pool.submit(correct)
+            outcome = (scan_result.result().get("result"), correction.result())
+        self.assertIn(outcome, [("CHECK_OUT", 409), (None, 200)])
+        self.assert_occupancy(0)
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT visit_status FROM visits").fetchall(), [("CLOSED",)])
+            self.assertEqual(conn.execute("SELECT status, assigned_walkin_id FROM rfid_credentials").fetchone(),
+                             ("AVAILABLE", None))
 
     def test_manual_checkout_rolls_back_when_audit_fails(self):
         self.register_card()
