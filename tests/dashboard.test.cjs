@@ -1,0 +1,211 @@
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { mkdir } = require("node:fs/promises");
+const path = require("node:path");
+const { after, before, test } = require("node:test");
+const { chromium } = require("playwright");
+
+let server, browser, baseURL;
+const password = "Synthetic Browser Password 27";
+const deviceHeaders = {"X-Device-Key": "synthetic-browser-device-key"};
+
+before(async () => {
+  server = spawn(process.env.UG_TEST_PYTHON || ".venv/bin/python", ["-u", "-m", "tests.web_fixture"],
+    {stdio: ["ignore", "pipe", "pipe"]});
+  let log = "";
+  server.stderr.on("data", chunk => { log = (log + chunk).slice(-3500); });
+  baseURL = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Test server did not start. " + log)), 12000);
+    let output = "";
+    server.stdout.on("data", chunk => {
+      output += chunk;
+      const match = output.match(/^UG_TEST_URL (http:\/\/localhost:\d+)$/m);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    });
+    server.once("error", error => { clearTimeout(timer); reject(error); });
+    server.once("exit", code => { clearTimeout(timer); reject(new Error("Test server exited " + code + ". " + log)); });
+  });
+  browser = await chromium.launch({
+    executablePath: process.env.UG_TEST_CHROMIUM || "/usr/bin/chromium",
+    headless: true,
+  });
+});
+
+after(async () => {
+  try {
+    await browser?.close();
+  } finally {
+    if (server?.pid && server.exitCode === null) {
+      const exited = once(server, "exit");
+      server.kill();
+      await exited;
+    }
+  }
+});
+
+async function signedIn(t, username = "staff", viewport = {width: 1350, height: 950}) {
+  const context = await browser.newContext({baseURL, viewport});
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  t.after(async () => {
+    await page.unrouteAll({behavior: "ignoreErrors"});
+    await context.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.goto("/");
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password", {exact: true}).fill(password);
+  await page.getByRole("button", {name: "Sign in", exact: true}).click();
+  await page.getByRole("heading", {name: "Facility overview"}).waitFor();
+  return page;
+}
+
+async function waitText(page, selector, expected) {
+  await page.waitForFunction(([id, text]) => document.querySelector(id)?.textContent.includes(text),
+    [selector, expected], {timeout: 12000});
+}
+
+async function evidence(page, filename) {
+  const directory = process.env.UG_TEST_EVIDENCE_DIR;
+  if (!directory) return;
+  await mkdir(directory, {recursive: true});
+  await page.screenshot({path: path.join(directory, filename), fullPage: true});
+}
+
+async function device(page, apiPath, data) {
+  return page.request.post(apiPath, {headers: deviceHeaders, data});
+}
+
+test("dashboard renders empty states, actual measurements and two responsive history charts", async t => {
+  const page = await signedIn(t, "admin");
+  await waitText(page, "#occupantsBody", "No one is currently checked in.");
+  await waitText(page, "#historyNote", "No sensor samples");
+  await waitText(page, "#alertBody", "No open alerts.");
+  const reading = await device(page, "/api/comfort-reading", {
+    node_code: "COMFORT-01", temperature_c: 28.4, humidity: 67.5,
+  });
+  assert.equal(reading.status(), 201);
+  await page.getByRole("button", {name: "Refresh data"}).click();
+  await waitText(page, "#tempC", "28.4 °C");
+  await waitText(page, "#humidity", "67.5 %");
+  await waitText(page, "#alertBody", "configured temperature advisory");
+  await waitText(page, "#temperatureSummary", "28.4");
+  await page.getByLabel("Time range").selectOption("1");
+  await waitText(page, "#historyNote", "1-minute averages");
+  await waitText(page, "#humiditySummary", "67.5");
+  await evidence(page, "dashboard-desktop.png");
+  await page.getByRole("button", {name: "Acknowledge", exact: true}).click();
+  await waitText(page, "#alertBody", "No open alerts.");
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await page.locator("#temperatureChart").evaluate(canvas => canvas.width > 120), true);
+  await evidence(page, "dashboard-mobile.png");
+});
+
+test("staff forms register, edit, renew, filter and assign member and walk-in cards", async t => {
+  const page = await signedIn(t);
+  await page.getByRole("button", {name: "Members", exact: true}).click();
+  await waitText(page, "#memberListStatus", "No members");
+  await page.getByRole("button", {name: "Add member"}).click();
+  await page.getByLabel("Member code").fill("SYN-BROWSER");
+  await page.locator("#memberForm").getByLabel("Full name", {exact: true}).fill("Synthetic Visitor");
+  await page.getByLabel("Membership start").fill("2020-01-01");
+  await page.getByLabel("Membership ends").fill("2020-01-02");
+  await page.getByRole("button", {name: "Save member", exact: true}).click();
+  await waitText(page, "#membersBody", "EXPIRED");
+  await page.getByRole("button", {name: "Edit", exact: true}).click();
+  await page.locator("#memberForm").getByLabel("Full name", {exact: true}).fill("Synthetic Browser Member");
+  await page.getByRole("button", {name: "Save member", exact: true}).click();
+  await waitText(page, "#membersBody", "Synthetic Browser Member");
+  await page.getByRole("button", {name: "Renew", exact: true}).click();
+  await page.getByLabel("Membership ends").fill("2099-01-01");
+  await page.getByRole("button", {name: "Save renewal"}).click();
+  await waitText(page, "#membersBody", "ACTIVE");
+  await page.locator("#memberFilter").selectOption("EXPIRED");
+  await waitText(page, "#memberListStatus", "No members");
+  await page.locator("#memberFilter").selectOption("ACTIVE");
+  await page.getByRole("button", {name: "Assign card", exact: true}).click();
+  await page.getByLabel("Permanent RFID UID").fill("FA:CE:22:01");
+  await page.locator("#saveMemberCard").click();
+  await waitText(page, "#membersBody", "FA:CE:22:01");
+
+  await page.getByRole("button", {name: "Walk-ins", exact: true}).click();
+  await page.locator("#tempUid").fill("FA:CE:22:02");
+  await page.getByRole("button", {name: "Register reusable card"}).click();
+  await waitText(page, "#tempCardsBody", "AVAILABLE");
+  await page.locator("#wName").fill("Synthetic Browser Walk-in");
+  await page.getByLabel("Available temporary card").selectOption("FA:CE:22:02");
+  await page.locator("#saveWalkin").click();
+  await waitText(page, "#tempCardsBody", "ASSIGNED");
+  await page.getByRole("button", {name: "Release unused"}).click();
+  await page.getByLabel("Reason", {exact: true}).fill("Synthetic missed arrival");
+  await page.getByRole("button", {name: "Confirm", exact: true}).click();
+  await waitText(page, "#tempCardsBody", "AVAILABLE");
+});
+
+test("polling serializes delayed reads, recovers from network failure and clears expired sessions", {timeout: 35000}, async t => {
+  const page = await signedIn(t);
+  const fixture = await page.request.post("/api/members", {data: {
+    member_code: "POLL-ONLY", full_name: "Synthetic Polling Member",
+  }});
+  assert.equal(fixture.status(), 201);
+  const assignment = await page.request.post("/api/members/" + (await fixture.json()).id + "/assign-rfid",
+    {data: {uid: "FA:CE:22:03"}});
+  assert.equal(assignment.status(), 200);
+  const scan = await device(page, "/api/rfid-scan", {node_code: "RFID-01", uid: "FA:CE:22:03"});
+  assert.equal((await scan.json()).result, "CHECK_IN");
+  await waitText(page, "#occupancy", "1");
+  let held, release, rejected = false, calls = 0, maximum = 0, inFlight = 0;
+  const delayed = new Promise(resolve => { held = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let holdNext = true;
+  await page.route("**/api/dashboard/live", async route => {
+    calls++;
+    maximum = Math.max(maximum, ++inFlight);
+    try {
+      if (rejected) return await route.abort("failed");
+      const response = await route.fetch();
+      if (holdNext) {
+        holdNext = false;
+        held((await response.json()).occupancy);
+        await gate;
+      }
+      await route.fulfill({response});
+    } finally {
+      inFlight--;
+    }
+  });
+  try {
+    assert.equal(await delayed, 1);
+    await page.getByRole("button", {name: "Manual checkout"}).click();
+    await page.getByLabel("Reason", {exact: true}).fill("Synthetic correction");
+    await page.getByRole("button", {name: "Confirm", exact: true}).click();
+    await waitText(page, "#checkoutNotice", "Checkout recorded.");
+    await page.waitForTimeout(3200);
+    assert.equal(maximum, 1);
+  } finally {
+    release();
+  }
+  await waitText(page, "#occupancy", "0");
+  assert.equal((await (await page.request.get("/api/floor")).json()).people, 0);
+  rejected = true;
+  await waitText(page, "#sync li.unavailable", "Stale since");
+  assert.equal(await page.locator("#occupancy").textContent(), "0");
+  rejected = false;
+  await page.waitForFunction(() => !document.querySelector("#sync li.unavailable"));
+  await page.getByRole("button", {name: "Members", exact: true}).click();
+  const pausedCalls = calls;
+  await page.waitForTimeout(3200);
+  assert.equal(calls, pausedCalls);
+  await page.context().clearCookies();
+  await page.getByRole("button", {name: "Monitoring", exact: true}).click();
+  await page.getByRole("heading", {name: "Staff sign in"}).waitFor();
+  await waitText(page, "#loginError", "session has ended");
+  assert.equal(await page.locator("#membersBody").textContent(), "");
+  await page.unrouteAll({behavior: "wait"});
+});

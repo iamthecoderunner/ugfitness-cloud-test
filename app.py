@@ -98,6 +98,14 @@ def membership_dates(data, current_start=None, current_end=None):
     return start, end
 
 
+def bounded_query_integer(name, default, minimum, maximum):
+    try:
+        value = int(request.args.get(name, default))
+    except ValueError:
+        raise BadRequest(f"{name} must be an integer.") from None
+    return min(max(value, minimum), maximum)
+
+
 def normalize_uid(uid):
     if not isinstance(uid, str) or len(uid) > 80 or not uid.isascii():
         return None
@@ -773,7 +781,7 @@ def current_occupants():
 @app.get("/api/activity/recent")
 @require_auth
 def recent_activity():
-    limit = min(max(int(request.args.get("limit", 20)), 1), 100)
+    limit = bounded_query_integer("limit", 20, 1, 100)
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -846,7 +854,7 @@ def latest_comfort():
                     SELECT temperature_c, humidity_percent, recorded_at
                     FROM comfort_readings
                     WHERE node_id=n.id
-                    ORDER BY recorded_at DESC LIMIT 1
+                    ORDER BY recorded_at DESC, id DESC LIMIT 1
                 ) c ON TRUE
                 WHERE n.node_code='COMFORT-01';
                 """
@@ -875,22 +883,39 @@ def latest_comfort():
 @app.get("/api/comfort/history")
 @require_auth
 def comfort_history():
-    hours = min(max(int(request.args.get("hours", 24)), 1), 168)
-    limit = min(max(int(request.args.get("limit", 200)), 1), 1000)
+    hours = bounded_query_integer("hours", 24, 1, 168)
+    limit = bounded_query_integer("limit", 200, 1, 1000)
+    bucket = request.args.get("bucket_minutes")
+    if bucket is not None and bucket not in {"1", "5", "15", "60"}:
+        raise BadRequest("bucket_minutes must be 1, 5, 15, or 60.")
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT c.temperature_c, c.humidity_percent, c.recorded_at
-                FROM comfort_readings c
-                JOIN iot_nodes n ON n.id=c.node_id
-                WHERE n.node_code='COMFORT-01'
-                  AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
-                ORDER BY c.recorded_at DESC
-                LIMIT %s;
-                """,
-                (hours, limit),
-            )
+            if bucket:
+                cur.execute(
+                    """
+                    SELECT avg(c.temperature_c), avg(c.humidity_percent),
+                           date_bin(%s * INTERVAL '1 minute', c.recorded_at,
+                                    TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_start
+                    FROM comfort_readings c
+                    JOIN iot_nodes n ON n.id=c.node_id
+                    WHERE n.node_code='COMFORT-01'
+                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                    GROUP BY bucket_start ORDER BY bucket_start DESC LIMIT %s;
+                    """,
+                    (int(bucket), hours, limit),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT c.temperature_c, c.humidity_percent, c.recorded_at
+                    FROM comfort_readings c
+                    JOIN iot_nodes n ON n.id=c.node_id
+                    WHERE n.node_code='COMFORT-01'
+                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                    ORDER BY c.recorded_at DESC, c.id DESC LIMIT %s;
+                    """,
+                    (hours, limit),
+                )
             rows = cur.fetchall()
     readings = [{
         "temperature_c": float(r[0]),

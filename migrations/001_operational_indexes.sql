@@ -10,3 +10,6 @@ CREATE INDEX IF NOT EXISTS ix_rfid_scan_uid_time ON rfid_scan_events(uid, scanne
 
 CREATE INDEX IF NOT EXISTS ix_manual_visit_checkout
 ON visits(credential_id, check_out_at DESC) WHERE exit_method = 'MANUAL';
+
+CREATE INDEX IF NOT EXISTS ix_comfort_readings_node_time
+ON comfort_readings(node_id, recorded_at DESC, id DESC);

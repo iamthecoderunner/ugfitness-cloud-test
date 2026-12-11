@@ -1,0 +1,48 @@
+"""Serve the real app over loopback with synthetic users and a disposable schema."""
+
+import argparse
+import os
+import signal
+from unittest.mock import patch
+
+from werkzeug.serving import make_server
+
+from tests.postgres_fixture import backend, isolated_database
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cert")
+    parser.add_argument("--key")
+    args = parser.parse_args()
+    if bool(args.cert) != bool(args.key):
+        parser.error("Provide the isolated certificate and key together.")
+    tls = (args.cert, args.key) if args.cert else None
+
+    def stop(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    with isolated_database() as connect:
+        with connect() as conn:
+            password_hash = backend.generate_password_hash("Synthetic Browser Password 27")
+            for username, role in [("staff", "STAFF"), ("admin", "ADMIN")]:
+                conn.execute(
+                    """INSERT INTO users (username, password_hash, full_name, role)
+                    VALUES (%s, %s, %s, %s)""",
+                    (username, password_hash, "Synthetic " + username.title(), role),
+                )
+        with patch.object(backend, "get_connection", connect), patch.dict(
+            os.environ, {"DEVICE_API_KEY": "synthetic-browser-device-key"}
+        ):
+            server = make_server("127.0.0.1", 0, backend.app, threaded=True, ssl_context=tls)
+            try:
+                scheme = "https" if tls else "http"
+                print(f"UG_TEST_URL {scheme}://localhost:{server.server_port}", flush=True)
+                server.serve_forever()
+            finally:
+                server.server_close()
+
+
+if __name__ == "__main__":
+    run()
