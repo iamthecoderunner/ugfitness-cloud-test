@@ -12,20 +12,20 @@ from tests.postgres_fixture import backend, isolated_database
 
 
 @contextmanager
-def web_server(tls=None):
+def web_server(tls=None, *, application=backend):
     with isolated_database() as connect:
         with connect() as conn:
-            password_hash = backend.generate_password_hash("Synthetic Browser Password 27")
+            password_hash = application.generate_password_hash("Synthetic Browser Password 27")
             for username, role in [("staff", "STAFF"), ("admin", "ADMIN")]:
                 conn.execute(
                     """INSERT INTO users (username, password_hash, full_name, role)
                     VALUES (%s, %s, %s, %s)""",
                     (username, password_hash, "Synthetic " + username.title(), role),
                 )
-        with patch.object(backend, "get_connection", connect), patch.dict(
+        with patch.object(application, "get_connection", connect), patch.dict(
             os.environ, {"DEVICE_API_KEY": "synthetic-browser-device-key"}
         ):
-            server = make_server("127.0.0.1", 0, backend.app, threaded=True, ssl_context=tls)
+            server = make_server("127.0.0.1", 0, application.app, threaded=True, ssl_context=tls)
             try:
                 yield server
             finally:

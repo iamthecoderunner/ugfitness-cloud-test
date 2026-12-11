@@ -1,4 +1,5 @@
 from contextlib import nullcontext, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 import subprocess
@@ -45,6 +46,13 @@ class ReleaseDatabaseTests(PostgreSQLTest):
             with self.assertRaisesRegex(ReleaseError, "open-visit uniqueness for member_id"):
                 check_database(conn, "ugfitness_test", schema)
 
+    def test_preflight_rejects_a_legacy_incompatible_column(self):
+        with self.connect(autocommit=True) as conn:
+            schema = conn.execute("SELECT current_schema()").fetchone()[0]
+            conn.execute("ALTER TABLE members ALTER COLUMN membership_end TYPE text")
+            with self.assertRaisesRegex(ReleaseError, r"Schema mismatch for members\.membership_end"):
+                check_database(conn, "ugfitness_test", schema)
+
     def test_alias_conflict_blocks_migration_without_removing_data(self):
         with self.connect(autocommit=True) as conn:
             schema = conn.execute("SELECT current_schema()").fetchone()[0]
@@ -55,6 +63,23 @@ class ReleaseDatabaseTests(PostgreSQLTest):
                 apply_migration(conn, "ugfitness_test", schema)
             self.assertIsNone(conn.execute("SELECT to_regclass('ix_rfid_scan_uid_time')").fetchone()[0])
             self.assertEqual(conn.execute("SELECT count(*) FROM rfid_credentials").fetchone()[0], 2)
+
+    def test_failed_migration_verification_rolls_back_created_indexes(self):
+        with self.connect(autocommit=True) as conn:
+            schema = conn.execute("SELECT current_schema()").fetchone()[0]
+            conn.execute("DROP INDEX ix_rfid_scan_uid_time, ix_comfort_readings_node_time")
+            # A relation using the final index's name causes CREATE INDEX IF NOT EXISTS to skip it.
+            conn.execute("CREATE TABLE ix_comfort_readings_node_time (id integer)")
+            conn.execute("INSERT INTO rfid_scan_events(uid,result_code) VALUES ('FA:CE:00:99','UNKNOWN_CARD')")
+            scans = conn.execute("SELECT * FROM rfid_scan_events").fetchall()
+            with self.assertRaisesRegex(ReleaseError, "confirmed index migration"):
+                apply_migration(conn, "ugfitness_test", schema)
+            self.assertIsNone(conn.execute("SELECT to_regclass('ix_rfid_scan_uid_time')").fetchone()[0])
+            self.assertEqual(conn.execute("SELECT * FROM rfid_scan_events").fetchall(), scans)
+            conn.execute("DROP TABLE ix_comfort_readings_node_time")
+            self.assertEqual(apply_migration(conn, "ugfitness_test", schema).unapplied_indexes, ())
+            self.assertEqual(apply_migration(conn, "ugfitness_test", schema).unapplied_indexes, ())
+            self.assertEqual(conn.execute("SELECT * FROM rfid_scan_events").fetchall(), scans)
 
 
 class ArtifactTests(unittest.TestCase):
@@ -95,6 +120,24 @@ class ReleaseOperatorTests(unittest.TestCase):
         self.assertEqual(settings["sslmode"], "verify-full")
         self.assertIn("default_transaction_read_only=on", settings["options"])
         self.assertNotIn("password", settings)
+
+    def test_restore_window_rejects_unusable_azure_metadata(self):
+        now = datetime.now(timezone.utc)
+        valid = {
+            "host": release.DB_HOST, "state": "Ready", "days": 7,
+            "earliest": (now - timedelta(days=1)).isoformat(),
+        }
+        with patch.object(release, "json_output", return_value=valid), redirect_stdout(StringIO()):
+            release.verify_restore_window()
+        for change in (
+            {"host": "different.example"}, {"state": "Disabled"}, {"days": 0},
+            {"earliest": None}, {"earliest": now.replace(tzinfo=None).isoformat()},
+            {"earliest": (now + timedelta(days=1)).isoformat()},
+        ):
+            with self.subTest(change=change), patch.object(
+                release, "json_output", return_value={**valid, **change},
+            ), self.assertRaises(ReleaseError):
+                release.verify_restore_window()
 
     def test_unconfirmed_migration_never_opens_a_write_connection(self):
         terminal = Mock()
@@ -158,3 +201,17 @@ class ReleaseOperatorTests(unittest.TestCase):
         self.assertIn(f"candidate_sha={self.commit}", command.call_args_list[0].args)
         self.assertIn(f"request_id={request_id}", command.call_args_list[0].args)
         self.assertEqual(command.call_args_list[1].args[:4], ("gh", "run", "watch", "2"))
+
+    def test_dispatch_reports_correlation_id_before_an_interrupted_request(self):
+        output = StringIO()
+        request_id = "e" * 32
+
+        def interrupted(*command):
+            self.assertIn(f"request_id={request_id}", command)
+            self.assertIn(f"UG Fitness {self.commit} {request_id}", output.getvalue())
+            raise ReleaseError("Simulated transport interruption")
+
+        with patch.object(release, "uuid4", return_value=Mock(hex=request_id)), patch.object(
+            release, "run", side_effect=interrupted,
+        ), redirect_stdout(output), self.assertRaisesRegex(ReleaseError, "transport interruption"):
+            release.watch_deployment(self.commit)

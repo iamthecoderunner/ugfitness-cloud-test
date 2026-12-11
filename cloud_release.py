@@ -175,9 +175,10 @@ def migrate(commit):
 def watch_deployment(commit):
     request_id = uuid4().hex
     title = f"UG Fitness {commit} {request_id}"
+    print(f"Deployment request {title}. Check Actions for this title before retrying.", flush=True)
     run("gh", "workflow", "run", WORKFLOW, "--repo", REPO, "--ref", "main",
         "-f", f"candidate_sha={commit}", "-f", f"request_id={request_id}")
-    print(f"Dispatched {title}.", flush=True)
+    print("GitHub accepted the dispatch request.", flush=True)
     for _ in range(30):
         runs = json_output(
             "gh", "run", "list", "--repo", REPO, "--workflow", WORKFLOW, "--branch", "main",

@@ -2,6 +2,7 @@
 
 ## Review state
 
+- Final QA work is on `review/final-qa` from `09ef8eb`. The review branch is available for inspection as an isolated candidate.
 - Branch `development/defense-readiness`. Use `git rev-parse HEAD` for the exact reviewed revision.
 - The hardening pass starts from `7a5000e` and compares the full change set to reported production baseline `01b41110b637d0facaaf3a18ab91cb330e4cc4e8`. Reported rollback workflow run `48658244778` still requires owner confirmation against Azure deployment records.
 - Draft review includes the independent regression review, deployment and rollback instructions, and the consolidated owner checklist. [Draft PR #1](https://github.com/iamthecoderunner/ugfitness-cloud-test/pull/1) · [Release handover](docs/release-candidate.md) · [Owner acceptance](docs/owner-acceptance.md)
@@ -20,6 +21,12 @@
 - Built `ugfitness-monitor-debug-9866ff1.apk` from `9866ff18590e638b4d4da4f078353bce7a0f75a0` after Gradle retrieved the pinned Flutter engine Maven artifacts over verified HTTPS. Its SHA-256 is `5215725421e1e82b0a0ad851e88bd37bdd44b018b31e992220f5913b514a082d`.
 - The APK verifies with an Android Debug v2 signature. Package `ph.ugfitness.monitor` version `1.0.0` targets API 36, supports API 24 and later, and contains ARM64, ARMv7 and x86-64 libraries. Its manifest requests Internet and a signature-protected receiver permission, with cleartext traffic and app backup disabled. The scan of all 140 APK entries found no private credential files or markers. [Android build and verification](flutter_monitor/README.md)
 
+## Final QA checkpoint
+
+- Confirmed and corrected a concurrent account-deactivation race, missing request correlation when GitHub dispatch was interrupted, and keyboard-focus loss during dashboard polling.
+- 54 Python tests passed with isolated PostgreSQL and mocked operator calls. Six rendered Chromium scenarios passed. Ten Flutter API/widget tests and static analysis passed, including a narrow large-text sign-in scenario.
+- The owner reports installing the verified debug build and seeing the aggregate monitoring view and staff sign-in screen. Physical staff authentication, background/resume and reconnection still require owner evidence.
+
 ## Remaining gates
 
-- Run production preflight and authorization, account recovery if needed, APK installation, physical device checks, credential rotation and academic acceptance in dependency order. [Owner acceptance checklist](docs/owner-acceptance.md)
+- Run production preflight and authorization, account recovery if needed, remaining physical device checks, credential rotation and academic acceptance in dependency order. [Owner acceptance checklist](docs/owner-acceptance.md)

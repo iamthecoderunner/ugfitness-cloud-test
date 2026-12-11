@@ -81,6 +81,28 @@ async function device(page, apiPath, data) {
   return page.request.post(apiPath, {headers: deviceHeaders, data});
 }
 
+test("automatic polling preserves keyboard focus on a visit action", async t => {
+  const page = await signedIn(t);
+  const session = await (await page.request.get("/api/auth/me")).json();
+  const headers = {"X-CSRF-Token": session.csrf_token};
+  const uid = "FA:CE:50:01";
+  assert.equal((await page.request.post("/api/rfid/temp-cards", {headers, data: {uid}})).status(), 201);
+  assert.equal((await page.request.post("/api/walkins", {
+    headers, data: {full_name: "Synthetic keyboard fixture", temp_uid: uid},
+  })).status(), 201);
+  assert.equal((await device(page, "/api/rfid-scan", {uid, node_code: "RFID-01"})).status(), 200);
+  const checkout = page.getByRole("row", {name: /Synthetic keyboard fixture/}).getByRole("button", {name: "Manual checkout"});
+  await checkout.focus();
+  const focused = await checkout.elementHandle();
+  await page.waitForFunction(element => !element.isConnected, focused);
+  assert.equal(await checkout.evaluate(element => element === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog", {name: "Manual checkout"}).waitFor();
+  await page.getByLabel("Reason", {exact: true}).fill("Synthetic keyboard checkout");
+  await page.getByRole("button", {name: "Confirm", exact: true}).press("Enter");
+  await waitText(page, "#occupancy", "0");
+});
+
 test("dashboard renders empty states, actual measurements and two responsive history charts", async t => {
   const page = await signedIn(t, "admin");
   await waitText(page, "#occupantsBody", "No one is currently checked in.");
@@ -218,8 +240,10 @@ test("polling serializes delayed reads, recovers from network failure and clears
   rejected = true;
   await waitText(page, "#sync li.unavailable", "Stale since");
   assert.equal(await page.locator("#occupancy").textContent(), "0");
+  const restored = performance.now();
   rejected = false;
   await page.waitForFunction(() => !document.querySelector("#sync li.unavailable"));
+  t.diagnostic("Staff live recovery after route restore: " + Math.round(performance.now() - restored) + " ms");
   await page.getByRole("button", {name: "Members", exact: true}).click();
   const pausedCalls = calls;
   await page.waitForTimeout(3200);
@@ -261,6 +285,8 @@ test("public floor renders aggregate data and generic feedback through a connect
   reject = true;
   await waitText(board, "#sync", "Data stale");
   assert.equal(await board.locator("#people").textContent(), String(occupancy));
+  const restored = performance.now();
   reject = false;
   await waitText(board, "#sync", "Updated");
+  t.diagnostic("Floor recovery after route restore: " + Math.round(performance.now() - restored) + " ms");
 });

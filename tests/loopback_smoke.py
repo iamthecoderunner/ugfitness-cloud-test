@@ -1,42 +1,65 @@
-"""Run the full smoke contract against the isolated app on a loopback HTTPS port."""
+"""Run the smoke contract against an exact deployment ZIP on loopback HTTPS."""
 
-import os
+import argparse
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from tests.postgres_fixture import backend
+from package_release import DEPLOYMENT_FILES, ROOT, package_release
 from tests.web_fixture import web_server
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--commit", help="Full SHA to package. Defaults to the checkout's HEAD.")
+    args = parser.parse_args()
+    revision = args.commit or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+    ).strip()
     with TemporaryDirectory(prefix="ugfitness-smoke-") as directory:
         cert = Path(directory) / "loopback.crt"
         key = Path(directory) / "loopback.key"
-        marker = Path(directory) / "release_revision.txt"
-        fixture_revision = "1" * 40
-        marker.write_text(fixture_revision + "\n", encoding="ascii")
+        artifact = Path(directory) / "release.zip"
+        extracted = Path(directory) / "release"
+        package_release(revision, artifact)
+        with ZipFile(artifact) as archive:
+            contents = {item.filename for item in archive.infolist() if not item.is_dir()}
+            if contents != set(DEPLOYMENT_FILES) | {"release_revision.txt"}:
+                raise ValueError("The packaged release differs from the expected allowlist.")
+            for filename in DEPLOYMENT_FILES:
+                source = subprocess.check_output(["git", "show", f"{revision}:{filename}"], cwd=ROOT)
+                if archive.read(filename) != source:
+                    raise ValueError(f"Packaged file differs from committed {filename}.")
+            archive.extractall(extracted, sorted(contents))
+        print(f"Testing exact packaged revision {revision}.", flush=True)
+        spec = spec_from_file_location("isolated_packaged_app", extracted / "app.py")
+        application = module_from_spec(spec)
         subprocess.run(
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
              "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
              "-keyout", key, "-out", cert],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        with patch.object(backend, "__file__", str(marker.with_name("app.py"))), web_server((str(cert), str(key))) as server:
+        with patch.dict("os.environ", {
+            "APP_SECRET_KEY": "ugfitness-packaged-rehearsal-signing-key",
+            "PYTHON_DOTENV_DISABLED": "1",
+        }, clear=True), patch.dict(sys.modules, {spec.name: application}):
+            spec.loader.exec_module(application)
+        with web_server((str(cert), str(key)), application=application) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                script = Path(__file__).resolve().parents[1] / "smoke_test.py"
-                result = subprocess.run([sys.executable, script], check=False, env={
-                    **os.environ,
+                result = subprocess.run([sys.executable, ROOT / "smoke_test.py"], check=False, env={
                     "SSL_CERT_FILE": str(cert),
                     "BASE_URL": f"https://localhost:{server.server_port}",
                     "SMOKE_USERNAME": "staff",
                     "SMOKE_PASSWORD": "Synthetic Browser Password 27",
-                    "SMOKE_REVISION": fixture_revision,
+                    "SMOKE_REVISION": revision,
                     "DEVICE_API_KEY": "synthetic-browser-device-key",
                     "SMOKE_NODE_CODE": "RFID-01",
                 }, timeout=90)

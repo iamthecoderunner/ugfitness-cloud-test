@@ -24,21 +24,27 @@ let bandsDirty = false;
 
 function renderRows(id, rows, emptyMessage = "No records") {
   const body = $(id);
+  const focusKey = body.contains(document.activeElement) && document.activeElement.dataset.actionKey;
   body.replaceChildren();
   if (!rows.length) {
     const cell = body.insertRow().insertCell();
     cell.colSpan = body.closest("table").tHead.rows[0].cells.length;
     cell.className = "empty-row";
     cell.textContent = emptyMessage;
-    return;
-  }
-  for (const values of rows) {
-    const row = body.insertRow();
-    for (const value of values) {
-      const cell = row.insertCell();
-      if (value instanceof Node) cell.append(value);
-      else cell.textContent = value ?? "";
+  } else {
+    for (const values of rows) {
+      const row = body.insertRow();
+      for (const value of values) {
+        const cell = row.insertCell();
+        if (value instanceof Node) cell.append(value);
+        else cell.textContent = value ?? "";
+      }
     }
+  }
+  if (focusKey) {
+    const action = Array.from(body.querySelectorAll("[data-action-key]"))
+      .find(button => button.dataset.actionKey === focusKey);
+    (action ?? body.closest("[tabindex]"))?.focus({preventScroll: true});
   }
 }
 
@@ -259,11 +265,13 @@ $("refreshAll").onclick = async () => {
 };
 
 function correctionButton(visit) {
-  return actionButton("Manual checkout", () => showReasonDialog(
+  const button = actionButton("Manual checkout", () => showReasonDialog(
     "Manual checkout", "Close the visit for " + visit.name + ".",
     "/api/visits/" + visit.visit_id + "/force-checkout", "checkoutNotice",
     "Checkout recorded.", () => refreshGroup("live", true)
   ));
+  button.dataset.actionKey = "checkout-" + visit.visit_id;
+  return button;
 }
 
 async function refreshLive(current) {
@@ -296,6 +304,7 @@ function alertAction(notice) {
       button.disabled = false;
     }
   });
+  button.dataset.actionKey = "ack-" + notice.id;
   return button;
 }
 

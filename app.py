@@ -595,10 +595,11 @@ def rfid_scan():
                     log_scan(cur, node_id, uid, "CARD_INACTIVE", "Permanent RFID credential is inactive")
                     return jsonify({"status": "error", "result": "CARD_INACTIVE", "message": "RFID card is inactive"}), 403
 
+                # Wait for an in-progress membership edit before deciding entry.
                 cur.execute(
                     """
                     SELECT member_code, full_name, account_status, membership_start, membership_end
-                    FROM members WHERE id=%s;
+                    FROM members WHERE id=%s FOR KEY SHARE;
                     """,
                     (member_id,),
                 )

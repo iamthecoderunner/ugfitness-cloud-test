@@ -21,6 +21,34 @@ http.Response floor() => http.Response(
 );
 
 void main() {
+  testWidgets('compact large-text layout keeps monitoring and sign-in usable', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 620);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final api = MonitorApi(
+      Uri.parse('https://fixture.example'),
+      client: MockClient((_) async => floor()),
+    );
+    await tester.pumpWidget(MonitorApp(api: api));
+    await tester.pumpAndSettle();
+    expect(find.text('UG Fitness Monitor'), findsOneWidget);
+    expect(find.text('Estimated occupancy'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Relative humidity'), 160);
+    expect(find.text('62.0 %'), findsOneWidget);
+    await tester.tap(find.byTooltip('Staff sign in'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter your staff username and password.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'renders data, reports stale samples and recovers after a failed refresh',
     (tester) async {

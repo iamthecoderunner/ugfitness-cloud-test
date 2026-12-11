@@ -1,6 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from tests.postgres_fixture import PostgreSQLTest, backend
@@ -270,3 +271,35 @@ class RFIDTests(PostgreSQLTest):
             original = conn.execute("SELECT member_id, visit_status FROM visits WHERE id=%s",
                                     (visit["visit_id"],)).fetchone()
         self.assertEqual(original, (member_id, "CLOSED"))
+
+    def test_scan_observes_a_concurrent_account_deactivation(self):
+        member = self.request("POST", "/api/members", json={
+            "full_name": "Fixture", "member_code": "DEACTIVATION",
+        }).json["id"]
+        assigned = self.request("POST", f"/api/members/{member}/assign-rfid", json={"uid": self.uid})
+        self.assertEqual(assigned.status_code, 200)
+
+        def scan():
+            with backend.app.test_client() as client:
+                return client.post("/api/rfid-scan", base_url=self.base_url,
+                                   json={"uid": self.uid, "node_code": "RFID-01"},
+                                   headers={"X-Device-Key": "synthetic-node-key"})
+
+        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}), ThreadPoolExecutor(1) as pool:
+            with self.connect(autocommit=True) as editor, self.connect(autocommit=True) as observer:
+                with editor.transaction():
+                    # Take the same lock that the member-update endpoint takes.
+                    editor.execute("SELECT id FROM members WHERE id=%s FOR UPDATE", (member,))
+                    editor.execute("UPDATE members SET account_status='INACTIVE' WHERE id=%s", (member,))
+                    pending = pool.submit(scan)
+                    deadline = monotonic() + 5
+                    while not observer.execute(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid)))",
+                        (editor.info.backend_pid,),
+                    ).fetchone()[0]:
+                        if monotonic() >= deadline:
+                            self.fail("The RFID request did not reach the member lock.")
+                        sleep(0.01)
+                response = pending.result(timeout=5)
+        self.assertEqual((response.status_code, response.json.get("result")), (403, "MEMBER_INACTIVE"))
+        self.assert_occupancy(0)
