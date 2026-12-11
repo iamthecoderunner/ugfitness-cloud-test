@@ -59,6 +59,7 @@ class PostgreSQLTest(unittest.TestCase):
         self.connect = self.enterContext(isolated_database())
         self.enterContext(patch.object(backend, "get_connection", self.connect))
         self.enterContext(patch.dict(backend.app.config, {"TESTING": True}))
+        self.enterContext(patch.dict(os.environ, {"NODE_ONLINE_SECONDS": "60", "NODE_STALE_SECONDS": "180"}))
         self.client = backend.app.test_client()
         self.csrf_token = None
 

@@ -3,11 +3,33 @@
 import argparse
 import os
 import signal
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
 from tests.postgres_fixture import backend, isolated_database
+
+
+@contextmanager
+def web_server(tls=None):
+    with isolated_database() as connect:
+        with connect() as conn:
+            password_hash = backend.generate_password_hash("Synthetic Browser Password 27")
+            for username, role in [("staff", "STAFF"), ("admin", "ADMIN")]:
+                conn.execute(
+                    """INSERT INTO users (username, password_hash, full_name, role)
+                    VALUES (%s, %s, %s, %s)""",
+                    (username, password_hash, "Synthetic " + username.title(), role),
+                )
+        with patch.object(backend, "get_connection", connect), patch.dict(
+            os.environ, {"DEVICE_API_KEY": "synthetic-browser-device-key"}
+        ):
+            server = make_server("127.0.0.1", 0, backend.app, threaded=True, ssl_context=tls)
+            try:
+                yield server
+            finally:
+                server.server_close()
 
 
 def run():
@@ -23,25 +45,10 @@ def run():
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
-    with isolated_database() as connect:
-        with connect() as conn:
-            password_hash = backend.generate_password_hash("Synthetic Browser Password 27")
-            for username, role in [("staff", "STAFF"), ("admin", "ADMIN")]:
-                conn.execute(
-                    """INSERT INTO users (username, password_hash, full_name, role)
-                    VALUES (%s, %s, %s, %s)""",
-                    (username, password_hash, "Synthetic " + username.title(), role),
-                )
-        with patch.object(backend, "get_connection", connect), patch.dict(
-            os.environ, {"DEVICE_API_KEY": "synthetic-browser-device-key"}
-        ):
-            server = make_server("127.0.0.1", 0, backend.app, threaded=True, ssl_context=tls)
-            try:
-                scheme = "https" if tls else "http"
-                print(f"UG_TEST_URL {scheme}://localhost:{server.server_port}", flush=True)
-                server.serve_forever()
-            finally:
-                server.server_close()
+    with web_server(tls) as server:
+        scheme = "https" if tls else "http"
+        print(f"UG_TEST_URL {scheme}://localhost:{server.server_port}", flush=True)
+        server.serve_forever()
 
 
 if __name__ == "__main__":

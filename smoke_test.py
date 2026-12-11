@@ -39,8 +39,12 @@ def call(path, method="GET", body=None, headers=None):
             payload = {"raw": raw}
         return e.code, payload
 
+counts = {"passed": 0, "failed": 0, "skipped": 0}
+
+
 def check(label, ok, detail):
     print(("[PASS] " if ok else "[FAIL] ") + label + " -> " + str(detail))
+    counts["passed" if ok else "failed"] += 1
     return ok
 
 passed = True
@@ -67,7 +71,18 @@ code, body = call("/api/auth/login", "POST", {"username": username, "password": 
 passed &= check("login", code == 200 and body.get("status") == "ok", code)
 for path in ["/api/occupancy", "/api/nodes", "/api/comfort/latest", "/api/occupants/current", "/api/activity/recent", "/api/comfort/history", "/api/alerts"]:
     code, body = call(path)
-    passed &= check(path, code == 200 and body.get("status") == "ok", code)
+    valid = code == 200 and isinstance(body, dict) and body.get("status") == "ok"
+    if path == "/api/alerts" and valid:
+        alerts = body.get("alerts")
+        valid = isinstance(alerts, list) and all(
+            isinstance(alert, dict)
+            and isinstance(alert.get("id"), int)
+            and alert.get("severity") in ("INFO", "WARNING", "CRITICAL")
+            and isinstance(alert.get("message"), str)
+            and isinstance(alert.get("created_at"), str)
+            for alert in alerts
+        )
+    passed &= check(path, valid, code)
 
 if device_key:
     code, body = call(
@@ -76,5 +91,7 @@ if device_key:
     passed &= check("staging device heartbeat", code == 200 and body.get("node_code") == node_code, code)
 else:
     print("[SKIP] Device heartbeat requires a dedicated staging node.")
+    counts["skipped"] += 1
 
+print(f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped")
 sys.exit(0 if passed else 1)

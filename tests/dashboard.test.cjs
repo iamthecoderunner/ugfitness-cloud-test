@@ -211,3 +211,36 @@ test("polling serializes delayed reads, recovers from network failure and clears
   assert.equal(await page.locator("#membersBody").textContent(), "");
   await page.unrouteAll({behavior: "wait"});
 });
+
+test("public floor renders aggregate data and generic feedback through a connection interruption", async t => {
+  const staff = await signedIn(t);
+  const {csrf_token: csrf} = await (await staff.request.get("/api/auth/me")).json();
+  const headers = {"X-CSRF-Token": csrf};
+  const fixture = await staff.request.post("/api/members", {headers, data: {
+    member_code: "FLOOR-ONLY", full_name: "Synthetic Private Floor Member",
+  }});
+  assert.equal(fixture.status(), 201);
+  const assignment = await staff.request.post("/api/members/" + (await fixture.json()).id + "/assign-rfid",
+    {headers, data: {uid: "FA:CE:22:04"}});
+  assert.equal(assignment.status(), 200);
+  const scan = await device(staff, "/api/rfid-scan", {node_code: "RFID-01", uid: "FA:CE:22:04"});
+  const {occupancy} = await scan.json();
+  assert.ok(occupancy >= 1);
+  const board = await browser.newPage({baseURL});
+  t.after(async () => {
+    await board.unrouteAll({behavior: "ignoreErrors"});
+    await board.close();
+  });
+  let reject = false;
+  await board.route("**/api/floor", route => reject ? route.abort("failed") : route.continue());
+  await board.goto("/floor");
+  await waitText(board, "#people", String(occupancy));
+  await waitText(board, "#scan", "Check-in recorded");
+  assert.equal(await board.getByText("Synthetic Private Floor Member").count(), 0);
+  assert.equal((await board.request.get("/api/dashboard/live")).status(), 401);
+  reject = true;
+  await waitText(board, "#sync", "Data stale");
+  assert.equal(await board.locator("#people").textContent(), String(occupancy));
+  reject = false;
+  await waitText(board, "#sync", "Updated");
+});

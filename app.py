@@ -1447,7 +1447,9 @@ def open_alerts():
         cur.execute("""SELECT id,severity,message,created_at FROM alerts WHERE NOT acknowledged
             ORDER BY created_at DESC,id DESC LIMIT 100""")
         rows = cur.fetchall()
-    return jsonify(alerts=[dict(id=r[0],severity=r[1],message=r[2],created_at=iso(r[3])) for r in rows])
+    return jsonify(status="ok", alerts=[
+        dict(id=row[0], severity=row[1], message=row[2], created_at=iso(row[3])) for row in rows
+    ])
 
 
 @app.post("/api/alerts/<int:alert_id>/ack")
@@ -1457,6 +1459,10 @@ def acknowledge_alert(alert_id):
         cur.execute("UPDATE alerts SET acknowledged=true,acknowledged_at=NOW() WHERE id=%s AND NOT acknowledged",(alert_id,))
         if cur.rowcount:
             audit(cur,request.current_user["id"],"ALERT_ACK","alert",alert_id)
+        else:
+            cur.execute("SELECT 1 FROM alerts WHERE id=%s;", (alert_id,))
+            if not cur.fetchone():
+                return jsonify(status="error", message="Alert not found"), 404
     return jsonify(status="ok")
 
 

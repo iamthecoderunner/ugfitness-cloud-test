@@ -14,8 +14,9 @@
 - WP05 source checkpoint. Eight Flutter API/widget tests passed, Flutter analysis found no issues, and the isolated database confirmed the exact remote and floor response shapes. Android build verification is in progress with Flutter 3.38.6, Dart 3.10.7, Java 21 and Android SDK 36. The local proxy resolved the initial Gradle distribution download failure.
 - WP06 adds CSRF protection for cookie writes, hardened browser and API headers, bounded requests, generic database errors, private bootstrap input and validated device data. Card lookup preserves existing compact hex UIDs and refuses ambiguous aliases. The shared device credential rotation runbook is in `docs/security-review.md`.
 - WP06 verification passed 26 Python tests and 3 Chromium scenarios with no failures or skips. The tested Python dependency set is pinned, and pip-audit reported no known vulnerabilities. Production controls, the reported device credential exposure and physical verification remain owner actions.
-- Next authorized action is WP07 contract and regression verification while Android compilation continues, then WP08 and WP09.
-- Open defect. The authenticated alerts response has an `alerts` list while the smoke check also expects `status: "ok"`.
+- WP07 resolved the alerts contract by adding `status: "ok"` to the existing `alerts` response and retaining both assertions. Added monitoring, duplicate alert, migration and browser regression coverage.
+- WP07 final backend and browser inputs passed 32 Python tests, 17 HTTPS smoke checks and 4 Chromium scenarios with no failures or skips. The migration rehearsal preserved existing rows and rejected legacy duplicate assignments without removing data. Tests used isolated PostgreSQL and synthetic fixtures.
+- Next authorized action is WP08 evaluation documentation and WP09 handover. Android build verification continues independently.
 - Owner-reported onboarding and synthetic validation are prior evidence. Physical hardware acceptance, live login recovery, production operation and hosted preview verification remain pending.
 
 ## Administrator recovery
