@@ -289,4 +289,5 @@ test("public floor renders aggregate data and generic feedback through a connect
   reject = false;
   await waitText(board, "#sync", "Updated");
   t.diagnostic("Floor recovery after route restore: " + Math.round(performance.now() - restored) + " ms");
+  await evidence(board, "floor-display.png");
 });

@@ -1,6 +1,6 @@
 # UG Fitness release candidate and handover
 
-The hardened candidate is on `development/defense-readiness` in `iamthecoderunner/ugfitness-cloud-test`. The review compares the complete candidate to `01b41110b637d0facaaf3a18ab91cb330e4cc4e8`, the reported production baseline. The reported rollback workflow run is `48658244778`. [Draft PR #1](https://github.com/iamthecoderunner/ugfitness-cloud-test/pull/1) · [Development checkpoint](../DEVELOPMENT_STATUS.md)
+The hardened candidate is on `development/defense-readiness` in `iamthecoderunner/ugfitness-cloud-test`. The separate `review/final-qa` branch contains the final QA fixes and evidence for owner review. The reported production baseline is `01b41110b637d0facaaf3a18ab91cb330e4cc4e8` and the reported rollback workflow run is `48658244778`. [Draft PR #1](https://github.com/iamthecoderunner/ugfitness-cloud-test/pull/1) · [Development checkpoint](../DEVELOPMENT_STATUS.md)
 
 ## Independent regression review
 
@@ -21,7 +21,7 @@ The hardened candidate is on `development/defense-readiness` in `iamthecoderunne
 | HTTPS smoke | 26 checks passed against the isolated application, including expected revision, static assets, aggregate privacy, staff sign-out and a synthetic heartbeat. |
 | Chromium | Five actual browser scenarios passed. |
 | Flutter | Nine unit/widget tests, analysis and Dart debug bundle compilation passed. |
-| Android APK | The signed debug APK from `9866ff1` passed signature, package identity, manifest permission and credential checks. Device installation remains part of owner acceptance. [APK checksum and candidate revision](../DEVELOPMENT_STATUS.md) |
+| Android APK | The signed debug APK from `9866ff1` passed signature, package identity, manifest permission and credential checks. The owner reports installation and startup. Device authentication, automatic refresh and reconnection checks remain pending. [APK checksum and candidate revision](../DEVELOPMENT_STATUS.md) |
 
 Use the existing isolated PostgreSQL fixture with `UG_TEST_DATABASE_URL` set to the disposable `ugfitness_test` database on an explicit loopback port. The suites create and drop their schemas. [Technical evaluation methods](technical-evaluation.md)
 
@@ -52,7 +52,7 @@ Use a private authorized terminal with Python 3.14 and the project dependencies,
      --database postgres --username "$UG_ADMIN_USERNAME"
    ```
 
-3. Verify the App Service Python 3.14 runtime, trusted database TLS and `SCM_DO_BUILD_DURING_DEPLOYMENT=true` for the source ZIP. Confirm application authorization and login throttling using the approved Azure access. Review the draft, confirm the required maintenance window and have the owner approve promotion of the exact reviewed tree. The workflow is manually dispatched from `main` and independently verifies that its tree matches the requested candidate.
+3. Verify the App Service Python 3.14 runtime, trusted database TLS and `SCM_DO_BUILD_DURING_DEPLOYMENT=true` for the source ZIP. Confirm application authorization and login throttling using the approved Azure access. Review the draft and have the owner approve the maintenance window, promotion of the exact reviewed tree and transition from the old `main` push trigger. Check for any in-flight legacy runs and verify the workflow now on `main` before dispatch. The release helper checks the designated candidate branch and the workflow independently verifies that `main` matches the requested tree. [Transition safety](release-rehearsal.md)
 
 4. Use one command for the guarded release. The helper obtains a fresh preflight, asks for the exact database migration phrase when indexes are pending, bounds the lock and statement times and verifies the result in one transaction. The separate deployment phrase authorizes an exact SHA dispatch. The helper watches its request-specific workflow run and performs the HTTPS smoke with private, stateless staff authentication.
 
@@ -61,6 +61,8 @@ Use a private authorized terminal with Python 3.14 and the project dependencies,
    ```
 
    Staff sign in again after the credential-format change. The smoke validates the served SHA and assets, role boundary, public and remote field allowlists, live occupancy shape and logout. Use approved device observations for live heartbeat verification. For a completed migration or interrupted watch, use the corresponding guarded resume command after checking Actions for the printed request ID.
+
+   The dispatch correlation title is printed before the remote request. Reconcile that exact title and the run outcome before attempting another dispatch. Use smoke-only verification once the original deployment has succeeded.
 
    ```sh
    python cloud_release.py deploy --commit "$candidate_sha" --admin "$UG_ADMIN_USERNAME"

@@ -3,8 +3,8 @@
 ## Review state
 
 - Final QA work is on `review/final-qa` from `09ef8eb`. The review branch is available for inspection as an isolated candidate.
-- Branch `development/defense-readiness`. Use `git rev-parse HEAD` for the exact reviewed revision.
-- The hardening pass starts from `7a5000e` and compares the full change set to reported production baseline `01b41110b637d0facaaf3a18ab91cb330e4cc4e8`. Reported rollback workflow run `48658244778` still requires owner confirmation against Azure deployment records.
+- The hardened development branch is `development/defense-readiness`. Use `git rev-parse HEAD` on the intended branch to record its exact revision.
+- The hardening pass starts from `7a5000e` and compares the full change set to reported production baseline `01b41110b637d0facaaf3a18ab91cb330e4cc4e8`. GitHub metadata confirms successful workflow run `48658244778` at that revision. Match it against Azure deployment records before an approved rollback.
 - Draft review includes the independent regression review, deployment and rollback instructions, and the consolidated owner checklist. [Draft PR #1](https://github.com/iamthecoderunner/ugfitness-cloud-test/pull/1) · [Release handover](docs/release-candidate.md) · [Owner acceptance](docs/owner-acceptance.md)
 
 ## Hardening results
@@ -25,6 +25,7 @@
 
 - Confirmed and corrected a concurrent account-deactivation race, missing request correlation when GitHub dispatch was interrupted, and keyboard-focus loss during dashboard polling.
 - 54 Python tests passed with isolated PostgreSQL and mocked operator calls. Six rendered Chromium scenarios passed. Ten Flutter API/widget tests and static analysis passed, including a narrow large-text sign-in scenario.
+- The HTTPS rehearsal served the exact packaged application revision and passed all 26 checks. The benchmark measured 432 loopback requests with zero unexpected errors over two synthetic history volumes. [QA findings](docs/final-qa.md) · [Rehearsal](docs/release-rehearsal.md) · [Benchmarks](docs/performance-benchmarks.md)
 - The owner reports installing the verified debug build and seeing the aggregate monitoring view and staff sign-in screen. Physical staff authentication, background/resume and reconnection still require owner evidence.
 
 ## Remaining gates

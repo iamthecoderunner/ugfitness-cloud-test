@@ -44,6 +44,37 @@ Copy the row for each trial or measurement pair. Keep raw evidence in the author
 
 At the end of each case record applicable acceptance criterion, number attempted, pass and fail counts, timeouts, confidence limits or instrument uncertainty where applicable, and the assessor's review. Keep partial or skipped cases marked pending with a reason. Record any changes to conditions before repeating the case.
 
+### Run cover sheet
+
+| Field | Actual entry |
+| --- | --- |
+| Run ID, date and Philippine time | |
+| Application commit, deployment run and observed revision | |
+| Device and reader aliases, firmware and Android version | |
+| Android package SHA-256 and installation evidence reference | |
+| Environment, approved endpoint, network and starting occupancy | |
+| Operator, observer and authorization reference | |
+| Time sources and synchronization method | |
+| Equipment model, calibration date, resolution and uncertainty | |
+| Evidence storage and redacted artifact references | |
+| Actual interruptions, deviations or fixture cleanup | |
+
+### Criterion and evidence records
+
+| Case | Proposed technical criterion or internal reference | Adviser-approved threshold and approval reference | Actual summary, failures and limitations | Reviewer and date |
+| --- | --- | --- | --- | --- |
+|  |  |  |  |  |
+
+| Trial | Expected event and reference | Observed event and timestamp | Synchronized comparison or time delta | Device, network and evidence reference |
+| --- | --- | --- | --- | --- |
+|  |  |  |  |  |
+
+| Pair | Sample and reference time PHT | Node °C and reference °C | Node % RH and reference % RH | Signed differences, absolute differences and observations |
+| --- | --- | --- | --- | --- |
+|  |  |  |  |  |
+
+Record network-off and restored times, stale indicator time, first new settled client value, connection conditions and any duplicate or missed transition in the event record. Record successful and denied staff requests and public field checks with synthetic aliases. Keep this objective record separate from questionnaire responses and participant identity data.
+
 ## Evidence classification
 
 | Evidence type | Record |
