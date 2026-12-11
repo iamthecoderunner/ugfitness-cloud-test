@@ -21,7 +21,7 @@ The hardened candidate is on `development/defense-readiness` in `iamthecoderunne
 | HTTPS smoke | 26 checks passed against the isolated application, including expected revision, static assets, aggregate privacy, staff sign-out and a synthetic heartbeat. |
 | Chromium | Five actual browser scenarios passed. |
 | Flutter | Nine unit/widget tests, analysis and Dart debug bundle compilation passed. |
-| Android APK | Packaging awaits approved Flutter Maven access. [Android build and verification](../flutter_monitor/README.md) |
+| Android APK | The signed debug APK from `9866ff1` passed signature, package identity, manifest permission and credential checks. Device installation remains part of owner acceptance. [APK checksum and candidate revision](../DEVELOPMENT_STATUS.md) |
 
 Use the existing isolated PostgreSQL fixture with `UG_TEST_DATABASE_URL` set to the disposable `ugfitness_test` database on an explicit loopback port. The suites create and drop their schemas. [Technical evaluation methods](technical-evaluation.md)
 
