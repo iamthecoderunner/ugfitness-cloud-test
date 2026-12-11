@@ -16,7 +16,8 @@
 - WP06 verification passed 26 Python tests and 3 Chromium scenarios with no failures or skips. The tested Python dependency set is pinned, and pip-audit reported no known vulnerabilities. Production controls, the reported device credential exposure and physical verification remain owner actions.
 - WP07 resolved the alerts contract by adding `status: "ok"` to the existing `alerts` response and retaining both assertions. Added monitoring, duplicate alert, migration and browser regression coverage.
 - WP07 final backend and browser inputs passed 32 Python tests, 17 HTTPS smoke checks and 4 Chromium scenarios with no failures or skips. The migration rehearsal preserved existing rows and rejected legacy duplicate assignments without removing data. Tests used isolated PostgreSQL and synthetic fixtures.
-- Next authorized action is WP08 evaluation documentation and WP09 handover. Android build verification continues independently.
+- WP08 records 17 objective technical evaluations with conditions, equipment, measurement methods, proposed acceptance criteria, evidence classification and blank result fields in `docs/technical-evaluation.md`. Criteria and all physical measurements remain pending adviser and operator verification.
+- Next authorized action is WP09 final verification and handover. Android build verification continues independently.
 - Owner-reported onboarding and synthetic validation are prior evidence. Physical hardware acceptance, live login recovery, production operation and hosted preview verification remain pending.
 
 ## Administrator recovery
