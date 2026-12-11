@@ -1,5 +1,6 @@
 import hmac
 import os
+import re
 import secrets
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -98,11 +99,22 @@ def membership_dates(data, current_start=None, current_end=None):
 
 
 def normalize_uid(uid):
-    if uid is None:
+    if not isinstance(uid, str) or len(uid) > 80 or not uid.isascii():
         return None
-    raw = str(uid).strip().upper().replace("-", ":").replace(" ", ":")
-    parts = [p for p in raw.split(":") if p]
+    raw = uid.strip().upper()
+    parts = re.split(r"[:\s-]+", raw)
+    if len(parts) == 1 and len(raw) in (8, 14, 20):
+        parts = [raw[i:i + 2] for i in range(0, len(raw), 2)]
+    if len(parts) not in (4, 7, 10) or any(not re.fullmatch(r"[0-9A-F]{1,2}", part) for part in parts):
+        return None
     return ":".join(p.zfill(2) for p in parts)
+
+
+def rfid_uid(value):
+    uid = normalize_uid(value)
+    if not uid:
+        raise BadRequest("Enter a 4-, 7-, or 10-byte RFID UID, such as AA:BB:CC:DD.")
+    return uid
 
 
 def device_authorized():
@@ -431,8 +443,8 @@ def comfort_reading():
 def log_scan(cur, node_id, uid, result_code, message):
     cur.execute(
         """
-        INSERT INTO rfid_scan_events (node_id, uid, result_code, message)
-        VALUES (%s, %s, %s, %s);
+        INSERT INTO rfid_scan_events (node_id, uid, result_code, message, scanned_at)
+        VALUES (%s, %s, %s, %s, clock_timestamp());
         """,
         (node_id, uid, result_code, message),
     )
@@ -443,15 +455,13 @@ def rfid_scan():
     if not device_authorized():
         return jsonify({"status": "error", "message": "Unauthorized device"}), 401
 
-    data = request.get_json(silent=True) or {}
-    uid = normalize_uid(data.get("uid"))
-    node_code = str(data.get("node_code", "")).strip()
-    if not uid or not node_code:
-        return jsonify({"status": "error", "message": "uid and node_code are required"}), 400
+    data = json_body()
+    uid = rfid_uid(data.get("uid"))
+    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s;", (node_code,))
+            cur.execute("SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s FOR UPDATE;", (node_code,))
             node = cur.fetchone()
             if not node:
                 return jsonify({"status": "error", "message": "Unknown IoT node"}), 404
@@ -463,19 +473,8 @@ def rfid_scan():
 
             cur.execute("UPDATE iot_nodes SET last_seen_at=NOW(), updated_at=NOW() WHERE id=%s;", (node_id,))
 
-            cur.execute(
-                """
-                SELECT scanned_at FROM rfid_scan_events
-                WHERE node_id=%s AND uid=%s
-                ORDER BY scanned_at DESC LIMIT 1;
-                """,
-                (node_id, uid),
-            )
-            recent = cur.fetchone()
-            if recent:
-                cur.execute("SELECT EXTRACT(EPOCH FROM (NOW() - %s::timestamptz));", (recent[0],))
-                if float(cur.fetchone()[0]) < 3:
-                    return jsonify({"status": "ignored", "message": "Duplicate scan ignored"}), 200
+            # Serialize the same UID even across readers or before a credential exists.
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));", (uid,))
 
             cur.execute(
                 """
@@ -485,6 +484,22 @@ def rfid_scan():
                 (uid,),
             )
             credential = cur.fetchone()
+
+            cur.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM rfid_scan_events
+                    WHERE uid=%s AND scanned_at > NOW()-INTERVAL '3 seconds'
+                ) OR EXISTS (
+                    SELECT 1 FROM visits
+                    WHERE credential_id=%s AND exit_method='MANUAL'
+                      AND check_out_at > NOW()-INTERVAL '3 seconds'
+                );
+                """,
+                (uid, credential[0] if credential else None),
+            )
+            if cur.fetchone()[0]:
+                return jsonify({"status": "ignored", "message": "Duplicate scan ignored"})
 
             if not credential:
                 log_scan(cur, node_id, uid, "UNKNOWN_CARD", "RFID credential not registered")
@@ -520,7 +535,7 @@ def rfid_scan():
                     """
                     SELECT id FROM visits
                     WHERE member_id=%s AND visit_status='OPEN'
-                    ORDER BY check_in_at DESC LIMIT 1;
+                    ORDER BY check_in_at DESC LIMIT 1 FOR UPDATE;
                     """,
                     (member_id,),
                 )
@@ -553,7 +568,7 @@ def rfid_scan():
                     visit_id = open_visit[0]
                     cur.execute(
                         """
-                        UPDATE visits SET check_out_at=NOW(), visit_status='CLOSED', exit_method='RFID'
+                        UPDATE visits SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='RFID'
                         WHERE id=%s;
                         """,
                         (visit_id,),
@@ -562,13 +577,17 @@ def rfid_scan():
                 else:
                     cur.execute(
                         """
-                        INSERT INTO visits (member_id, credential_id, entry_method, visit_status)
-                        VALUES (%s, %s, 'RFID', 'OPEN')
+                        INSERT INTO visits (member_id, credential_id, entry_method, visit_status, check_in_at)
+                        VALUES (%s, %s, 'RFID', 'OPEN', clock_timestamp())
+                        ON CONFLICT (member_id) WHERE visit_status='OPEN' AND member_id IS NOT NULL DO NOTHING
                         RETURNING id;
                         """,
                         (member_id, credential_id),
                     )
-                    visit_id = cur.fetchone()[0]
+                    inserted = cur.fetchone()
+                    if not inserted:
+                        return jsonify(status="ignored", message="Member already has an open visit")
+                    visit_id = inserted[0]
                     action = "CHECK_IN"
 
                 log_scan(cur, node_id, uid, action, f"{full_name} {'checked in' if action == 'CHECK_IN' else 'checked out'}")
@@ -588,6 +607,9 @@ def rfid_scan():
                 })
 
             if card_type == "TEMPORARY":
+                if credential_status == "INACTIVE":
+                    log_scan(cur, node_id, uid, "CARD_INACTIVE", "Temporary RFID credential is inactive")
+                    return jsonify(status="error", result="CARD_INACTIVE", message="RFID card is inactive"), 403
                 if credential_status != "ASSIGNED" or not walkin_id:
                     log_scan(cur, node_id, uid, "TEMP_CARD_UNASSIGNED", "Temporary card is not assigned")
                     return jsonify({
@@ -606,7 +628,7 @@ def rfid_scan():
                     """
                     SELECT id FROM visits
                     WHERE walkin_id=%s AND visit_status='OPEN'
-                    ORDER BY check_in_at DESC LIMIT 1;
+                    ORDER BY check_in_at DESC LIMIT 1 FOR UPDATE;
                     """,
                     (walkin_id,),
                 )
@@ -616,7 +638,7 @@ def rfid_scan():
                     visit_id = open_visit[0]
                     cur.execute(
                         """
-                        UPDATE visits SET check_out_at=NOW(), visit_status='CLOSED', exit_method='RFID'
+                        UPDATE visits SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='RFID'
                         WHERE id=%s;
                         """,
                         (visit_id,),
@@ -633,13 +655,17 @@ def rfid_scan():
                 else:
                     cur.execute(
                         """
-                        INSERT INTO visits (walkin_id, credential_id, entry_method, visit_status)
-                        VALUES (%s, %s, 'RFID', 'OPEN')
+                        INSERT INTO visits (walkin_id, credential_id, entry_method, visit_status, check_in_at)
+                        VALUES (%s, %s, 'RFID', 'OPEN', clock_timestamp())
+                        ON CONFLICT (walkin_id) WHERE visit_status='OPEN' AND walkin_id IS NOT NULL DO NOTHING
                         RETURNING id;
                         """,
                         (walkin_id, credential_id),
                     )
-                    visit_id = cur.fetchone()[0]
+                    inserted = cur.fetchone()
+                    if not inserted:
+                        return jsonify(status="ignored", message="Walk-in already has an open visit")
+                    visit_id = inserted[0]
                     action = "CHECK_IN"
 
                 log_scan(cur, node_id, uid, action, f"Walk-in {walkin_name} {'checked in' if action == 'CHECK_IN' else 'checked out'}")
@@ -997,27 +1023,33 @@ def member_update(member_id):
 @app.post("/api/members/<int:member_id>/assign-rfid")
 @require_roles("STAFF")
 def assign_member_rfid(member_id):
-    data = request.get_json(silent=True) or {}
-    uid = normalize_uid(data.get("uid"))
-    if not uid:
-        return jsonify({"status": "error", "message": "uid is required"}), 400
+    uid = rfid_uid(json_body().get("uid"))
 
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT id FROM members WHERE id=%s FOR UPDATE;", (member_id,))
+                cur.execute("SELECT id FROM members WHERE id=%s FOR NO KEY UPDATE;", (member_id,))
                 if not cur.fetchone():
                     return jsonify({"status": "error", "message": "Member not found"}), 404
 
                 cur.execute(
-                    "SELECT id, card_type, member_id FROM rfid_credentials WHERE uid=%s FOR UPDATE;",
-                    (uid,),
+                    """
+                    SELECT id, uid, card_type, member_id, status FROM rfid_credentials
+                    WHERE uid=%s OR (member_id=%s AND card_type='PERMANENT')
+                    ORDER BY id FOR UPDATE;
+                    """,
+                    (uid, member_id),
                 )
-                existing = cur.fetchone()
-                if existing and existing[1] != "PERMANENT":
+                existing = next((card for card in cur.fetchall() if card[1] == uid), None)
+                if existing and existing[2] != "PERMANENT":
                     return jsonify({"status": "error", "message": "UID belongs to a temporary card"}), 409
-                if existing and existing[2] not in (None, member_id):
+                if existing and existing[3] not in (None, member_id):
                     return jsonify({"status": "error", "message": "UID belongs to another member"}), 409
+                if existing and existing[3] == member_id and existing[4] == "ACTIVE":
+                    return jsonify(status="ok", uid=uid)
+                cur.execute("SELECT 1 FROM visits WHERE member_id=%s AND visit_status='OPEN';", (member_id,))
+                if cur.fetchone():
+                    return jsonify(status="error", message="Close the member's open visit before replacing the card."), 409
 
                 cur.execute(
                     """
@@ -1064,7 +1096,8 @@ def temp_cards():
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT r.id, r.uid, r.status, r.assigned_walkin_id, w.full_name
+                SELECT r.id, r.uid, r.status, r.assigned_walkin_id, w.full_name,
+                       EXISTS(SELECT 1 FROM visits v WHERE v.walkin_id=w.id AND v.visit_status='OPEN')
                 FROM rfid_credentials r
                 LEFT JOIN walkins w ON w.id=r.assigned_walkin_id
                 WHERE r.card_type='TEMPORARY'
@@ -1074,17 +1107,14 @@ def temp_cards():
             rows = cur.fetchall()
     return jsonify({"status": "ok", "cards": [{
         "id": r[0], "uid": r[1], "card_status": r[2],
-        "assigned_walkin_id": r[3], "assigned_to": r[4],
+        "assigned_walkin_id": r[3], "assigned_to": r[4], "checked_in": r[5],
     } for r in rows]})
 
 
 @app.post("/api/rfid/temp-cards")
 @require_roles("STAFF")
 def temp_card_register():
-    data = request.get_json(silent=True) or {}
-    uid = normalize_uid(data.get("uid"))
-    if not uid:
-        return jsonify({"status": "error", "message": "uid is required"}), 400
+    uid = rfid_uid(json_body().get("uid"))
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
@@ -1101,6 +1131,32 @@ def temp_card_register():
         return jsonify({"status": "ok", "id": card_id, "uid": uid}), 201
     except psycopg.errors.UniqueViolation:
         return jsonify({"status": "error", "message": "RFID UID already exists"}), 409
+
+
+@app.post("/api/rfid/temp-cards/<int:card_id>/release")
+@require_roles("STAFF")
+def release_unused_temp_card(card_id):
+    reason = text_field(json_body().get("reason"), "Release reason", 500, required=True)
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT status, assigned_walkin_id FROM rfid_credentials
+            WHERE id=%s AND card_type='TEMPORARY' FOR UPDATE;""", (card_id,),
+        )
+        card = cur.fetchone()
+        if not card:
+            return jsonify(status="error", message="Temporary card not found"), 404
+        if card[0] != "ASSIGNED" or not card[1]:
+            return jsonify(status="error", message="Temporary card has no pending assignment"), 409
+        cur.execute("SELECT 1 FROM visits WHERE walkin_id=%s AND visit_status='OPEN';", (card[1],))
+        if cur.fetchone():
+            return jsonify(status="error", message="Use checkout to close the open walk-in visit."), 409
+        cur.execute(
+            "UPDATE rfid_credentials SET status='AVAILABLE', assigned_walkin_id=NULL, updated_at=NOW() WHERE id=%s;",
+            (card_id,),
+        )
+        audit(cur, request.current_user["id"], "TEMP_CARD_RELEASE", "rfid_credential", card_id,
+              f"Walk-in {card[1]}: {reason}")
+    return jsonify(status="ok")
 
 
 @app.get("/api/walkins")
@@ -1128,11 +1184,11 @@ def walkins_list():
 @app.post("/api/walkins")
 @require_roles("STAFF")
 def walkin_create():
-    data = request.get_json(silent=True) or {}
-    full_name = str(data.get("full_name", "")).strip()
-    temp_uid = normalize_uid(data.get("temp_uid"))
-    if not full_name or not temp_uid:
-        return jsonify({"status": "error", "message": "full_name and temp_uid are required"}), 400
+    data = json_body()
+    full_name = text_field(data.get("full_name"), "Full name", 150, required=True)
+    temp_uid = rfid_uid(data.get("temp_uid"))
+    contact = text_field(data.get("contact_number"), "Contact number", 30)
+    notes = text_field(data.get("notes"), "Notes", 2000)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -1155,7 +1211,7 @@ def walkin_create():
                 VALUES (%s, %s, %s)
                 RETURNING id;
                 """,
-                (full_name, data.get("contact_number"), data.get("notes")),
+                (full_name, contact, notes),
             )
             walkin_id = cur.fetchone()[0]
             cur.execute(
@@ -1178,10 +1234,7 @@ def walkin_create():
 @app.post("/api/visits/<int:visit_id>/force-checkout")
 @require_roles("STAFF")
 def force_checkout(visit_id):
-    data = request.get_json(silent=True) or {}
-    reason = str(data.get("reason", "")).strip()
-    if not reason:
-        return jsonify({"status": "error", "message": "reason is required"}), 400
+    reason = text_field(json_body().get("reason"), "Correction reason", 500, required=True)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -1197,7 +1250,7 @@ def force_checkout(visit_id):
             cur.execute(
                 """
                 UPDATE visits
-                SET check_out_at=NOW(), visit_status='CLOSED', exit_method='MANUAL'
+                SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='MANUAL'
                 WHERE id=%s AND visit_status='OPEN'
                 RETURNING credential_id, walkin_id;
                 """,

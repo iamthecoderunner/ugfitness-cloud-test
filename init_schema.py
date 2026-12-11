@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 
@@ -199,6 +200,9 @@ def initialize_schema(conn):
             ('COMFORT-01','COMFORT','Selected Monitoring Zone')
         ON CONFLICT (node_code) DO NOTHING;
         """)
+
+        indexes = Path(__file__).with_name("migrations") / "001_operational_indexes.sql"
+        cur.execute(indexes.read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     with get_connection() as conn:

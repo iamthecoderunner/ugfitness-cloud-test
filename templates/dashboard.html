@@ -88,6 +88,7 @@ body{background:#f2f5f1;color:#182e29;font-family:'Segoe UI',Arial,sans-serif}
     <div class="two">
       <div class="card">
         <h3>Current Occupants</h3>
+        <p id="checkoutNotice" role="status"></p>
         <table><thead><tr><th>Name</th><th>Type</th><th>Check-in</th><th></th></tr></thead><tbody id="occupantsBody"></tbody></table>
       </div>
       <div class="card">
@@ -144,23 +145,40 @@ body{background:#f2f5f1;color:#182e29;font-family:'Segoe UI',Arial,sans-serif}
     <div class="two">
       <div class="card">
         <h3>Register Temporary RFID</h3>
-        <div class="form"><input id="tempUid" placeholder="RFID UID (e.g. AA:BB:CC:DD)"><button onclick="registerTemp()">Register reusable card</button></div>
+        <form id="tempForm" class="form">
+          <label>RFID UID <input id="tempUid" maxlength="80" placeholder="AA:BB:CC:DD" required></label>
+          <button id="saveTemp">Register reusable card</button>
+          <p id="tempNotice" role="status"></p>
+        </form>
         <h3>Temporary Cards</h3>
-        <table><thead><tr><th>UID</th><th>Status</th><th>Assigned to</th></tr></thead><tbody id="tempCardsBody"></tbody></table>
+        <div class="table-scroll" tabindex="0" aria-label="Temporary cards">
+          <table><thead><tr><th>UID</th><th>Status</th><th>Assigned to</th><th>Action</th></tr></thead><tbody id="tempCardsBody"></tbody></table>
+        </div>
       </div>
       <div class="card">
         <h3>New Walk-in</h3>
-        <div class="form">
-          <input id="wName" placeholder="Full name">
-          <input id="wContact" placeholder="Contact number">
-          <label>Available temporary card <select id="wUid"></select></label>
-          <button onclick="createWalkin()">Assign card</button>
-        </div>
+        <form id="walkinForm" class="form">
+          <label>Full name <input id="wName" maxlength="150" required></label>
+          <label>Contact number <input id="wContact" type="tel" maxlength="30"></label>
+          <label>Available temporary card <select id="wUid" required></select></label>
+          <button id="saveWalkin">Assign card</button>
+          <p id="walkinNotice" role="status"></p>
+        </form>
         <h3>Recent Walk-ins</h3>
         <table><thead><tr><th>Name</th><th>RFID</th><th>Created</th></tr></thead><tbody id="walkinsBody"></tbody></table>
       </div>
     </div>
+    <p id="walkinListStatus" role="status"></p>
   </section>
+  <dialog id="reasonDialog" aria-labelledby="reasonTitle">
+    <form id="reasonForm" class="form">
+      <h3 id="reasonTitle"></h3>
+      <p id="reasonHelp"></p>
+      <label>Reason <textarea id="operationReason" maxlength="500" rows="3" required></textarea></label>
+      <div class="actions"><button id="saveReason">Confirm</button><button type="button" class="secondary" onclick="$('reasonDialog').close()">Cancel</button></div>
+      <p id="reasonError" class="error" role="alert"></p>
+    </form>
+  </dialog>
 </main>
 
 <script>
@@ -185,13 +203,12 @@ function badge(status) {
   label.textContent = status;
   return label;
 }
-function correctionButton(visitId) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "secondary";
-  button.textContent = "Correct";
-  button.addEventListener("click", () => forceCheckout(visitId));
-  return button;
+function correctionButton(visit) {
+  return actionButton("Manual checkout", () => showReasonDialog(
+    "Manual checkout", "Close the visit for " + visit.name + ".",
+    "/api/visits/" + visit.visit_id + "/force-checkout", "checkoutNotice",
+    "Checkout recorded.", () => refreshGroup("live", true)
+  ));
 }
 async function api(url,opt={}){
   const r=await fetch(url,{credentials:"same-origin",headers:{"Content-Type":"application/json",...(opt.headers||{})},...opt});
@@ -227,7 +244,7 @@ async function pollApi(url){
 async function refreshLive(){
   const o=await pollApi("/api/dashboard/live");
   $("occupancy").textContent=o.occupancy;$("crowd").textContent=o.crowd_status;$("crowd").className="badge "+o.crowd_status;$("thresholds").textContent=`Low ≤ ${o.thresholds.low_max}; Moderate ≤ ${o.thresholds.moderate_max}`;
-  renderRows("occupantsBody",o.occupants.map(x=>[x.name,x.type,fmt(x.check_in_at),correctionButton(x.visit_id)]));
+  renderRows("occupantsBody",o.occupants.map(x=>[x.name,x.type,fmt(x.check_in_at),correctionButton(x)]));
   renderRows("activityBody",o.activity.map(x=>[x.result,x.message,fmt(x.scanned_at)]));
   if(!$("bandLow").value){$("bandLow").value=o.thresholds.low_max;$("bandMed").value=o.thresholds.moderate_max;}
 }
@@ -286,9 +303,35 @@ function plotReadings(canvas, points, field, unit) {
 }
 function drawChart(rows){ plotReadings($('chart'),rows,'temperature_f','°F'); }
 $("bandForm").onsubmit=async e=>{e.preventDefault();try{await api("/api/settings/crowd",{method:"PUT",body:JSON.stringify({low_max:Number($("bandLow").value),moderate_max:Number($("bandMed").value)})});$("bandStatus").textContent="Bands updated";await refreshAll()}catch(err){$("bandStatus").textContent=err.message}};
-async function forceCheckout(id){const reason=prompt("Reason for manual correction:");if(!reason)return;try{await api(`/api/visits/${id}/force-checkout`,{method:"POST",body:JSON.stringify({reason})});await refreshGroup("live",true)}catch(e){alert(e.message)}}
+let reasonOperation = null;
+function showReasonDialog(title, help, path, notice, success, refresh) {
+  if ($("saveReason").disabled) return;
+  reasonOperation = {path, notice, success, refresh};
+  $("reasonForm").reset();
+  $("reasonTitle").textContent = title;
+  $("reasonHelp").textContent = help;
+  $("reasonError").textContent = "";
+  $("reasonDialog").showModal();
+}
+$("reasonForm").onsubmit = async event => {
+  event.preventDefault();
+  const operation = reasonOperation;
+  $("saveReason").disabled = true;
+  $("reasonError").textContent = "";
+  try {
+    await api(operation.path, {method: "POST", body: JSON.stringify({reason: $("operationReason").value})});
+    $("reasonDialog").close();
+    $(operation.notice).textContent = operation.success;
+    await operation.refresh();
+  } catch (error) {
+    $("reasonError").textContent = error.message;
+  } finally {
+    $("saveReason").disabled = false;
+  }
+};
 let editingMember = null, assigningMember = null, memberSearchVersion = 0, renewing = false;
 function showMemberForm(member=null, renew=false) {
+  if ($("saveMember").disabled) return;
   editingMember = member;
   renewing = renew;
   $("memberForm").reset();
@@ -412,14 +455,68 @@ $("cardForm").onsubmit = async event => {
     $("saveMemberCard").disabled = false;
   }
 };
+let walkinListVersion = 0;
 async function loadWalkins() {
-  const [c, w] = await Promise.all([api("/api/rfid/temp-cards"), api("/api/walkins")]);
-  const select=$("wUid"); const previous=select.value; select.replaceChildren(new Option("Choose a card","")); for(const card of c.cards.filter(x=>x.card_status==="AVAILABLE")) select.add(new Option(card.uid,card.uid)); select.value=previous;
-  renderRows("tempCardsBody", c.cards.map(x => [x.uid, x.card_status, x.assigned_to || "-"]));
-  renderRows("walkinsBody", w.walkins.map(x => [x.full_name, x.rfid_uid || "-", fmt(x.created_at)]));
+  const version = ++walkinListVersion;
+  $("walkinListStatus").textContent = "Loading walk-ins and cards…";
+  try {
+    const [{cards}, {walkins}] = await Promise.all([api("/api/rfid/temp-cards"), api("/api/walkins")]);
+    if (version !== walkinListVersion) return;
+    const available = cards.filter(card => card.card_status === "AVAILABLE");
+    const select = $("wUid");
+    const previous = select.value;
+    select.replaceChildren(new Option(available.length ? "Choose a card" : "No cards available", ""));
+    for (const card of available) select.add(new Option(card.uid, card.uid));
+    if (available.some(card => card.uid === previous)) select.value = previous;
+    renderRows("tempCardsBody", cards.map(card => [
+      card.uid, badge(card.card_status), card.assigned_to || "—",
+      card.card_status === "ASSIGNED" && !card.checked_in
+        ? actionButton("Release unused", () => showReasonDialog(
+          "Release unused card", "Unassign " + card.uid + " from " + card.assigned_to + ".",
+          "/api/rfid/temp-cards/" + card.id + "/release", "tempNotice", "Card released.", loadWalkins
+        ))
+        : card.checked_in ? "Checked in" : ""
+    ]));
+    renderRows("walkinsBody", walkins.map(walkin => [
+      walkin.full_name, walkin.rfid_uid || "—", fmt(walkin.created_at)
+    ]));
+    $("walkinListStatus").textContent = cards.length ? "" : "No temporary cards registered.";
+  } catch (error) {
+    if (version === walkinListVersion) $("walkinListStatus").textContent = error.message;
+  }
 }
-async function registerTemp(){try{await api("/api/rfid/temp-cards",{method:"POST",body:JSON.stringify({uid:$("tempUid").value})});$("tempUid").value="";loadWalkins()}catch(e){alert(e.message)}}
-async function createWalkin(){try{await api("/api/walkins",{method:"POST",body:JSON.stringify({full_name:$("wName").value,contact_number:$("wContact").value,temp_uid:$("wUid").value})});$("wName").value="";$("wContact").value="";$("wUid").value="";loadWalkins()}catch(e){alert(e.message)}}
+$("tempForm").onsubmit = async event => {
+  event.preventDefault();
+  $("saveTemp").disabled = true;
+  $("tempNotice").textContent = "";
+  try {
+    await api("/api/rfid/temp-cards", {method: "POST", body: JSON.stringify({uid: $("tempUid").value})});
+    $("tempForm").reset();
+    $("tempNotice").textContent = "Temporary card registered.";
+    await loadWalkins();
+  } catch (error) {
+    $("tempNotice").textContent = error.message;
+  } finally {
+    $("saveTemp").disabled = false;
+  }
+};
+$("walkinForm").onsubmit = async event => {
+  event.preventDefault();
+  $("saveWalkin").disabled = true;
+  $("walkinNotice").textContent = "";
+  try {
+    await api("/api/walkins", {method: "POST", body: JSON.stringify({
+      full_name: $("wName").value, contact_number: $("wContact").value, temp_uid: $("wUid").value
+    })});
+    $("walkinForm").reset();
+    $("walkinNotice").textContent = "Card assigned. Scan it to check in.";
+    await loadWalkins();
+  } catch (error) {
+    $("walkinNotice").textContent = error.message;
+  } finally {
+    $("saveWalkin").disabled = false;
+  }
+};
 (async()=>{try{const j=await api("/api/auth/me");showApp(j.user);refreshAll()}catch{showLogin()}})();
 for(const [name,g] of Object.entries(groups)){
   setInterval(()=>{if(!document.hidden)refreshGroup(name)},g.interval);

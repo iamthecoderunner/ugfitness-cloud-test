@@ -6,7 +6,9 @@
 - WP01 verification passed 9 tests with no failures or skips using an ephemeral PostgreSQL 17 container on loopback and fresh synthetic schemas. The suite covers authentication, expiration, roles, recovery, audit rollback and unrelated-account isolation.
 - WP02 uses inclusive Manila-local membership dates. Future memberships are pending. An existing open visit can be closed with the member's active card after expiration or account deactivation. Staff can also correct a visit with a recorded reason.
 - WP02 adds staff registration, editing, renewal, status filtering and confirmed RFID replacement. Existing member codes and visits are preserved. An explicitly blank date clears that optional bound. The combined backend suite passed 14 tests with no failures or skips. Dashboard script syntax passed. Rendered workflows will be verified in WP04 and WP07.
-- Next authorized action is WP03 visit and temporary-card consistency. WP04 through WP09 remain scheduled.
+- WP03 serializes a UID across readers, preserves one open visit per identity, and rejects a permanent-card replacement during an open visit. RFID and manual checkout release a walk-in card in the visit transaction. Unused assignments can be released with a reason. WP03 also adds an index-only migration and a three-second server cooldown that covers repeated scans and manual corrections.
+- The combined PostgreSQL suite passed 22 tests with no failures or skips. WP03 tests exercised concurrent scans, concurrent assignment, correction rollback, occupancy, card reuse and visit history. Hardware code was preserved. Validate the stored UID format and index uniqueness before applying the additive migration to any existing database.
+- Next authorized action is WP04 dashboard refinement and rendered verification, then WP05 Android. WP06 through WP09 remain scheduled.
 - Open defect. The authenticated alerts response has an `alerts` list while the smoke check also expects `status: "ok"`.
 - Owner-reported onboarding and synthetic validation are prior evidence. Physical hardware acceptance, live login recovery, production operation and hosted preview verification remain pending.
 
