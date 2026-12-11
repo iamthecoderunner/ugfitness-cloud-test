@@ -13,7 +13,7 @@ def get_connection():
         sslmode=os.environ.get("SSLMODE", "require"),
     )
 
-with get_connection() as conn:
+def initialize_schema(conn):
     with conn.cursor() as cur:
         cur.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -200,4 +200,7 @@ with get_connection() as conn:
         ON CONFLICT (node_code) DO NOTHING;
         """)
 
-print("Production schema initialized / upgraded successfully.")
+if __name__ == "__main__":
+    with get_connection() as conn:
+        initialize_schema(conn)
+    print("Database schema initialized / upgraded successfully.")

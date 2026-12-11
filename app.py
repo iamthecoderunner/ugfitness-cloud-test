@@ -1,13 +1,14 @@
+import hmac
 import os
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
 
 import psycopg
 from flask import Flask, jsonify, render_template, request, session
 from dotenv import load_dotenv
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from werkzeug.security import check_password_hash
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
 
@@ -15,14 +16,18 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("APP_SECRET_KEY", "").strip()
 if len(app.secret_key) < 32 or app.secret_key.lower().startswith(("replace", "change", "your")):
     raise RuntimeError("Set APP_SECRET_KEY to a randomly generated secret of at least 32 characters.")
+TOKEN_MAX_AGE = int(os.environ.get("TOKEN_MAX_AGE_SECONDS", "28800"))
+if TOKEN_MAX_AGE <= 0:
+    raise RuntimeError("TOKEN_MAX_AGE_SECONDS must be positive.")
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=True,
+    PERMANENT_SESSION_LIFETIME=timedelta(seconds=TOKEN_MAX_AGE),
 )
 
-TOKEN_MAX_AGE = int(os.environ.get("TOKEN_MAX_AGE_SECONDS", "28800"))
 serializer = URLSafeTimedSerializer(app.secret_key, salt="ugfitness-auth")
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
 
 
 # ============================================================
@@ -105,21 +110,27 @@ def audit(cur, user_id, action, entity_type=None, entity_id=None, details=None):
 ROLE_RANK = {"STAFF": 1, "MANAGEMENT": 2, "ADMIN": 3}
 
 
-def _load_user_by_id(user_id):
-    if not user_id:
+def auth_revision(user_id, password_hash):
+    # Bind signed credentials to the current password without putting its hash in them.
+    message = f"ugfitness-auth-revision:{user_id}:{password_hash}".encode()
+    return hmac.digest(app.secret_key.encode(), message, "sha256").hex()
+
+
+def _load_user_by_id(user_id, revision):
+    if type(user_id) is not int or not isinstance(revision, str) or not revision.isascii():
         return None
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, username, full_name, role, active
+                SELECT id, username, full_name, role, active, password_hash
                 FROM users
                 WHERE id=%s;
                 """,
                 (user_id,),
             )
             row = cur.fetchone()
-    if not row or not row[4]:
+    if not row or not row[4] or not hmac.compare_digest(auth_revision(user_id, row[5]), revision):
         return None
     return {
         "id": row[0],
@@ -131,18 +142,23 @@ def _load_user_by_id(user_id):
 
 
 def current_user():
-    user_id = session.get("user_id")
-    if user_id:
-        return _load_user_by_id(user_id)
-
     auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        token = auth[7:].strip()
-        try:
-            data = serializer.loads(token, max_age=TOKEN_MAX_AGE)
-            return _load_user_by_id(data.get("user_id"))
-        except (BadSignature, SignatureExpired):
+    if auth:
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer":
             return None
+        try:
+            data = serializer.loads(token.strip(), max_age=TOKEN_MAX_AGE)
+        except BadSignature:
+            return None
+        if isinstance(data, dict):
+            return _load_user_by_id(data.get("user_id"), data.get("auth_revision"))
+        return None
+    if "user_id" in session:
+        user = _load_user_by_id(session.get("user_id"), session.get("auth_revision"))
+        if not user:
+            session.clear()
+        return user
     return None
 
 
@@ -197,11 +213,14 @@ def readiness():
 
 @app.post("/api/auth/login")
 def login():
-    data = request.get_json(silent=True) or {}
-    username = str(data.get("username", "")).strip()
-    password = str(data.get("password", ""))
-    if not username or not password:
+    data = request.get_json(silent=True)
+    username = data.get("username") if isinstance(data, dict) else None
+    password = data.get("password") if isinstance(data, dict) else None
+    if not isinstance(username, str) or not isinstance(password, str):
         return jsonify({"status": "error", "message": "Username and password are required"}), 400
+    username = username.strip()
+    if not 1 <= len(username) <= 80 or not 1 <= len(password) <= 1024 or "\0" in username:
+        return jsonify({"status": "error", "message": "Invalid username or password format"}), 400
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -215,13 +234,18 @@ def login():
             )
             row = cur.fetchone()
 
-    if not row or not row[5] or not check_password_hash(row[2], password):
+    password_valid = check_password_hash(row[2] if row else DUMMY_PASSWORD_HASH, password)
+    if not row or not row[5] or not password_valid:
         return jsonify({"status": "error", "message": "Invalid username or password"}), 401
 
     user = {"id": row[0], "username": row[1], "full_name": row[3], "role": row[4]}
-    session["user_id"] = user["id"]
-    token = serializer.dumps({"user_id": user["id"]})
-    return jsonify({"status": "ok", "user": user, "token": token, "expires_in": TOKEN_MAX_AGE})
+    credentials = {"user_id": user["id"], "auth_revision": auth_revision(user["id"], row[2])}
+    session.clear()
+    session.update(credentials)
+    token = serializer.dumps(credentials)
+    response = jsonify({"status": "ok", "user": user, "token": token, "expires_in": TOKEN_MAX_AGE})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.post("/api/auth/logout")
