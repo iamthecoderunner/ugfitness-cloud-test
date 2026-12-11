@@ -26,7 +26,7 @@ Keep member names, UID values, contact details and audit records in authorized s
 
 - Verify App Service runtime, HTTPS-only policy and source ZIP build support. Manage `APP_SECRET_KEY`, database settings and `DEVICE_API_KEY` through the approved secret store. Keep the strong signing key stable across routine application releases and handle rotation as an authorized session-revocation operation.
 - Confirm PostgreSQL 14 or newer and the selected database and schema. Review the deployed runtime's `DBHOST`, `DBNAME`, `DBUSER`, `DBPASSWORD` and `SSLMODE` privately. Use verified TLS trust and confirm least required database permissions for the application and separate operator checks. Review the node age thresholds and crowd settings documented in the system reference.
-- Follow the authorized, exact-tree procedure. Record the verified restore window, recovery timestamp, deployment run and approved prior artifact. Keep application rollback and database restore decisions separately authorized. Use the account recovery utility only for an existing active administrator and only after confirming the exact account and host. [Release procedure](release-candidate.md) · [Rehearsal and transition controls](release-rehearsal.md)
+- Follow the authorized, exact-tree procedure. Record the verified restore window, recovery timestamp, deployment run and approved prior artifact. Keep application rollback and database restore decisions separately authorized. Use the account recovery utility only for an existing active administrator and only after confirming the exact account and host. [Windows PowerShell owner procedure](windows-owner-execution.md) · [Rehearsal and transition controls](release-rehearsal.md)
 
 ### Firmware provisioning and incident response
 

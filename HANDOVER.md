@@ -1,8 +1,9 @@
 # UG Fitness engineering handover
 
-Use the current release and acceptance documents for the defense-readiness candidate. The QA corrections are under review on `review/final-qa`. The original `fix/predeployment` instructions belong to an earlier code and deployment revision. Its automatic main-branch deployment is historical context for the workflow transition.
+Use the current release and acceptance documents for the consolidated candidate on `development/defense-readiness`. The QA review is recorded at `499c5dc` on `review/final-qa`. The original `fix/predeployment` instructions document an earlier automatic deployment and provide historical context for the workflow transition.
 
-- [Release candidate and authorized operator procedure](docs/release-candidate.md)
+- [Windows PowerShell owner execution guide](docs/windows-owner-execution.md)
+- [Release candidate and verification evidence](docs/release-candidate.md)
 - [Isolated release rehearsal and legacy workflow transition](docs/release-rehearsal.md)
 - [QA findings and evidence](docs/final-qa.md)
 - [Owner acceptance checklist](docs/owner-acceptance.md)

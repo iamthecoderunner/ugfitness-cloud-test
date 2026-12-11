@@ -38,7 +38,7 @@ Git history at `01b4111` contains a push trigger for `main` and also supports ma
 | Run `cloud_release.py deploy` or `release` | The matching explicit confirmation can dispatch an Azure deployment. `release` can also request a confirmed migration first. |
 | Push the QA review branch | The reviewed workflow has no push event and production jobs require the `main` ref. This publishes review material for the owner. |
 
-For the authorized transition, review any queued or in-progress legacy production runs, coordinate the maintenance window, and approve the workflow transition and the exact candidate tree together. Confirm the resulting `main` workflow trigger and reviewed tree before dispatch. Use a single release command after those prerequisites are recorded. The QA branch is the review location. Any promotion to the documented release candidate branch and eventual production activation require owner approval. [Guarded operator commands](release-candidate.md)
+For the authorized transition, review any queued or in-progress legacy production runs, coordinate the maintenance window, and approve the workflow transition and the exact candidate tree together. Confirm the resulting `main` workflow trigger and reviewed tree before dispatch. Use a single release command after those prerequisites are recorded. The QA branch holds the review record, and `development/defense-readiness` holds the consolidated candidate. [Guarded PowerShell procedure](windows-owner-execution.md)
 
 ## Resume and rollback
 
