@@ -1,5 +1,7 @@
 # UG Fitness Azure release handover
 
+For the defense-readiness branch, use the current release instructions and acceptance evidence. The procedure below records the earlier predeployment branch. [Defense-readiness handover](docs/release-candidate.md)
+
 The release branch is fix/predeployment. Its parent and application rollback reference is 02406e7cf39fe50c95ea902631bb41589960ec1a, also saved as rollback/azure-02406e7. Use git rev-parse HEAD for the release hash. The original Downloads working tree remains available. Production activation and remote push have not been verified.
 
 ## Verified before handoff

@@ -1,5 +1,7 @@
 # UG Fitness Finished Setup
 
+For the current candidate, use the isolated test and release instructions. [Defense-readiness handover](docs/release-candidate.md)
+
 This package is the completion pass for the capstone system:
 
 - Flask + PostgreSQL cloud backend

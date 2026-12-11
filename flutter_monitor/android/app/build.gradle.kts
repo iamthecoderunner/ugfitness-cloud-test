@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "ph.ugfitness.monitor"
     compileSdk = flutter.compileSdkVersion
+    buildToolsVersion = "36.0.0"
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
