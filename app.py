@@ -10,7 +10,7 @@ import psycopg
 from flask import Flask, jsonify, render_template, request, session
 from dotenv import load_dotenv
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from werkzeug.exceptions import BadRequest
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
@@ -27,6 +27,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=True,
     PERMANENT_SESSION_LIFETIME=timedelta(seconds=TOKEN_MAX_AGE),
+    MAX_CONTENT_LENGTH=64 * 1024,
 )
 
 serializer = URLSafeTimedSerializer(app.secret_key, salt="ugfitness-auth")
@@ -45,6 +46,7 @@ def get_connection():
         user=os.environ["DBUSER"],
         password=os.environ["DBPASSWORD"],
         sslmode=os.environ.get("SSLMODE", "require"),
+        connect_timeout=5,
     )
 
 
@@ -55,6 +57,33 @@ def iso(value):
 @app.errorhandler(BadRequest)
 def invalid_request(error):
     return jsonify(status="error", message=error.description), 400
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def request_too_large(_):
+    return jsonify(status="error", message="Request body exceeds the allowed size."), 413
+
+
+@app.errorhandler(psycopg.Error)
+def database_failure(error):
+    app.logger.error("Database request failed for %s (SQLSTATE %s).", request.endpoint, error.sqlstate)
+    if isinstance(error, psycopg.OperationalError):
+        return jsonify(status="error", message="Database temporarily unavailable."), 503
+    return jsonify(status="error", message="Could not complete the database operation."), 500
+
+
+@app.after_request
+def response_security(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    if response.mimetype == "text/html":
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
+    return response
 
 
 def json_body():
@@ -128,7 +157,7 @@ def rfid_uid(value):
 def device_authorized():
     expected = os.environ.get("DEVICE_API_KEY")
     supplied = request.headers.get("X-Device-Key")
-    return bool(expected and supplied and secrets.compare_digest(expected, supplied))
+    return bool(expected and supplied and secrets.compare_digest(expected.encode(), supplied.encode()))
 
 
 def philippines_today():
@@ -157,8 +186,7 @@ def get_setting(cur, key, default):
 
 
 def crowd_status(cur, current):
-    low_max = int(get_setting(cur, "crowd_low_max", 5))
-    moderate_max = int(get_setting(cur, "crowd_moderate_max", 10))
+    low_max, moderate_max = crowd_thresholds(cur)
     if current <= low_max:
         status = "LOW"
     elif current <= moderate_max:
@@ -166,6 +194,12 @@ def crowd_status(cur, current):
     else:
         status = "HIGH"
     return status, low_max, moderate_max
+
+
+def crowd_thresholds(cur):
+    cur.execute("SELECT key, value FROM system_settings WHERE key IN ('crowd_low_max','crowd_moderate_max');")
+    thresholds = dict(cur.fetchall())
+    return int(thresholds.get("crowd_low_max", 5)), int(thresholds.get("crowd_moderate_max", 10))
 
 
 def audit(cur, user_id, action, entity_type=None, entity_id=None, details=None):
@@ -183,6 +217,22 @@ def audit(cur, user_id, action, entity_type=None, entity_id=None, details=None):
 # ============================================================
 
 ROLE_RANK = {"STAFF": 1, "MANAGEMENT": 2, "ADMIN": 3}
+
+
+@app.before_request
+def protect_browser_writes():
+    if (
+        request.method in {"GET", "HEAD", "OPTIONS"}
+        or request.endpoint in {"login", "node_heartbeat", "comfort_reading", "rfid_scan"}
+        or "user_id" not in session
+        or request.headers.get("Authorization")
+    ):
+        return None
+    expected = session.get("csrf_token", "")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not secrets.compare_digest(expected.encode(), supplied.encode()):
+        return jsonify(status="error", message="Refresh or sign in again before making changes."), 403
+    return None
 
 
 def auth_revision(user_id, password_hash):
@@ -205,7 +255,10 @@ def _load_user_by_id(user_id, revision):
                 (user_id,),
             )
             row = cur.fetchone()
-    if not row or not row[4] or not hmac.compare_digest(auth_revision(user_id, row[5]), revision):
+    if (
+        not row or not row[4] or row[3] not in ROLE_RANK
+        or not hmac.compare_digest(auth_revision(user_id, row[5]), revision)
+    ):
         return None
     return {
         "id": row[0],
@@ -293,8 +346,8 @@ def login():
     password = data.get("password") if isinstance(data, dict) else None
     if not isinstance(username, str) or not isinstance(password, str):
         return jsonify({"status": "error", "message": "Username and password are required"}), 400
-    username = username.strip()
-    if not 1 <= len(username) <= 80 or not 1 <= len(password) <= 1024 or "\0" in username:
+    username = text_field(username, "Username", 80, required=True)
+    if not 1 <= len(password) <= 1024:
         return jsonify({"status": "error", "message": "Invalid username or password format"}), 400
 
     with get_connection() as conn:
@@ -317,10 +370,9 @@ def login():
     credentials = {"user_id": user["id"], "auth_revision": auth_revision(user["id"], row[2])}
     session.clear()
     session.update(credentials)
+    session["csrf_token"] = secrets.token_urlsafe(32)
     token = serializer.dumps(credentials)
-    response = jsonify({"status": "ok", "user": user, "token": token, "expires_in": TOKEN_MAX_AGE})
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    return jsonify(status="ok", user=user, token=token, expires_in=TOKEN_MAX_AGE, csrf_token=session["csrf_token"])
 
 
 @app.post("/api/auth/logout")
@@ -332,7 +384,10 @@ def logout():
 @app.get("/api/auth/me")
 @require_auth
 def me():
-    return jsonify({"status": "ok", "user": request.current_user})
+    data = {"status": "ok", "user": request.current_user}
+    if not request.headers.get("Authorization"):
+        data["csrf_token"] = session.get("csrf_token")
+    return jsonify(data)
 
 
 # ============================================================
@@ -344,11 +399,9 @@ def node_heartbeat():
     if not device_authorized():
         return jsonify({"status": "error", "message": "Unauthorized device"}), 401
 
-    data = request.get_json(silent=True) or {}
-    node_code = str(data.get("node_code", "")).strip()
-    firmware_version = str(data.get("firmware_version", "")).strip() or None
-    if not node_code:
-        return jsonify({"status": "error", "message": "node_code is required"}), 400
+    data = json_body()
+    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+    firmware_version = text_field(data.get("firmware_version"), "Firmware version", 50)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -381,16 +434,16 @@ def comfort_reading():
     if not device_authorized():
         return jsonify({"status": "error", "message": "Unauthorized device"}), 401
 
-    data = request.get_json(silent=True) or {}
-    node_code = str(data.get("node_code", "")).strip()
+    data = json_body()
+    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+    if isinstance(data.get("temperature_c"), bool) or isinstance(data.get("humidity"), bool):
+        raise BadRequest("Temperature and humidity must be numeric.")
     try:
         temperature_c = float(data.get("temperature_c"))
         humidity = float(data.get("humidity"))
     except (TypeError, ValueError):
         return jsonify({"status": "error", "message": "temperature_c and humidity must be numeric"}), 400
 
-    if not node_code:
-        return jsonify({"status": "error", "message": "node_code is required"}), 400
     if not -20 <= temperature_c <= 80:
         return jsonify({"status": "error", "message": "Temperature reading is outside expected range"}), 400
     if not 0 <= humidity <= 100:
@@ -399,7 +452,7 @@ def comfort_reading():
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s;",
+                "SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s FOR UPDATE;",
                 (node_code,),
             )
             node = cur.fetchone()
@@ -465,6 +518,7 @@ def rfid_scan():
 
     data = json_body()
     uid = rfid_uid(data.get("uid"))
+    compact_uid = uid.replace(":", "")
     node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
 
     with get_connection() as conn:
@@ -487,28 +541,32 @@ def rfid_scan():
             cur.execute(
                 """
                 SELECT id, card_type, status, member_id, assigned_walkin_id
-                FROM rfid_credentials WHERE uid=%s FOR UPDATE;
+                FROM rfid_credentials WHERE uid IN (%s,%s) ORDER BY id FOR UPDATE;
                 """,
-                (uid,),
+                (uid, compact_uid),
             )
-            credential = cur.fetchone()
+            credentials = cur.fetchall()
+            credential = credentials[0] if len(credentials) == 1 else None
 
             cur.execute(
                 """
                 SELECT EXISTS (
                     SELECT 1 FROM rfid_scan_events
-                    WHERE uid=%s AND scanned_at > NOW()-INTERVAL '3 seconds'
+                    WHERE uid IN (%s,%s) AND scanned_at > NOW()-INTERVAL '3 seconds'
                 ) OR EXISTS (
                     SELECT 1 FROM visits
                     WHERE credential_id=%s AND exit_method='MANUAL'
                       AND check_out_at > NOW()-INTERVAL '3 seconds'
                 );
                 """,
-                (uid, credential[0] if credential else None),
+                (uid, compact_uid, credential[0] if credential else None),
             )
             if cur.fetchone()[0]:
                 return jsonify({"status": "ignored", "message": "Duplicate scan ignored"})
 
+            if len(credentials) > 1:
+                log_scan(cur, node_id, uid, "CARD_CONFLICT", "RFID credential requires staff review")
+                return jsonify(status="error", result="CARD_CONFLICT", message="RFID credential is ambiguous."), 409
             if not credential:
                 log_scan(cur, node_id, uid, "UNKNOWN_CARD", "RFID credential not registered")
                 current = get_occupancy(cur)
@@ -1049,6 +1107,7 @@ def member_update(member_id):
 @require_roles("STAFF")
 def assign_member_rfid(member_id):
     uid = rfid_uid(json_body().get("uid"))
+    aliases = (uid, uid.replace(":", ""))
 
     try:
         with get_connection() as conn:
@@ -1060,12 +1119,15 @@ def assign_member_rfid(member_id):
                 cur.execute(
                     """
                     SELECT id, uid, card_type, member_id, status FROM rfid_credentials
-                    WHERE uid=%s OR (member_id=%s AND card_type='PERMANENT')
+                    WHERE uid IN (%s,%s) OR (member_id=%s AND card_type='PERMANENT')
                     ORDER BY id FOR UPDATE;
                     """,
-                    (uid, member_id),
+                    (*aliases, member_id),
                 )
-                existing = next((card for card in cur.fetchall() if card[1] == uid), None)
+                matches = [card for card in cur.fetchall() if card[1] in aliases]
+                if len(matches) > 1:
+                    return jsonify(status="error", message="Conflicting entries exist for this RFID UID."), 409
+                existing = matches[0] if matches else None
                 if existing and existing[2] != "PERMANENT":
                     return jsonify({"status": "error", "message": "UID belongs to a temporary card"}), 409
                 if existing and existing[3] not in (None, member_id):
@@ -1146,12 +1208,16 @@ def temp_card_register():
                 cur.execute(
                     """
                     INSERT INTO rfid_credentials (uid, card_type, status)
-                    VALUES (%s, 'TEMPORARY', 'AVAILABLE')
+                    SELECT %s, 'TEMPORARY', 'AVAILABLE'
+                    WHERE NOT EXISTS (SELECT 1 FROM rfid_credentials WHERE uid IN (%s,%s))
                     RETURNING id;
                     """,
-                    (uid,),
+                    (uid, uid, uid.replace(":", "")),
                 )
-                card_id = cur.fetchone()[0]
+                inserted = cur.fetchone()
+                if not inserted:
+                    return jsonify(status="error", message="RFID UID already exists"), 409
+                card_id = inserted[0]
                 audit(cur, request.current_user["id"], "TEMP_CARD_REGISTER", "rfid_credential", card_id, uid)
         return jsonify({"status": "ok", "id": card_id, "uid": uid}), 201
     except psycopg.errors.UniqueViolation:
@@ -1219,14 +1285,17 @@ def walkin_create():
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, status FROM rfid_credentials
-                WHERE uid=%s AND card_type='TEMPORARY' FOR UPDATE;
+                SELECT id, status, card_type FROM rfid_credentials
+                WHERE uid IN (%s,%s) ORDER BY id FOR UPDATE;
                 """,
-                (temp_uid,),
+                (temp_uid, temp_uid.replace(":", "")),
             )
-            card = cur.fetchone()
-            if not card:
+            cards = cur.fetchall()
+            if len(cards) > 1:
+                return jsonify(status="error", message="Conflicting entries exist for this RFID UID."), 409
+            if not cards or cards[0][2] != "TEMPORARY":
                 return jsonify({"status": "error", "message": "Temporary card is not registered"}), 404
+            card = cards[0]
             if card[1] != "AVAILABLE":
                 return jsonify({"status": "error", "message": "Temporary card is not available"}), 409
 
@@ -1317,21 +1386,18 @@ def force_checkout(visit_id):
 def crowd_settings_get():
     with get_connection() as conn:
         with conn.cursor() as cur:
-            low = int(get_setting(cur, "crowd_low_max", 5))
-            moderate = int(get_setting(cur, "crowd_moderate_max", 10))
+            low, moderate = crowd_thresholds(cur)
     return jsonify({"status": "ok", "low_max": low, "moderate_max": moderate})
 
 
 @app.put("/api/settings/crowd")
 @require_roles("MANAGEMENT")
 def crowd_settings_put():
-    data = request.get_json(silent=True) or {}
-    try:
-        low = int(data.get("low_max"))
-        moderate = int(data.get("moderate_max"))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Thresholds must be integers"}), 400
-    if low < 0 or moderate <= low:
+    data = json_body()
+    low, moderate = data.get("low_max"), data.get("moderate_max")
+    if type(low) is not int or type(moderate) is not int:
+        raise BadRequest("Thresholds must be integers.")
+    if not 0 <= low < moderate <= 2_147_483_647:
         return jsonify({"status": "error", "message": "Require 0 <= low_max < moderate_max"}), 400
 
     with get_connection() as conn:

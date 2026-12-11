@@ -150,12 +150,14 @@ test("staff forms register, edit, renew, filter and assign member and walk-in ca
 
 test("polling serializes delayed reads, recovers from network failure and clears expired sessions", {timeout: 35000}, async t => {
   const page = await signedIn(t);
-  const fixture = await page.request.post("/api/members", {data: {
+  const {csrf_token: csrf} = await (await page.request.get("/api/auth/me")).json();
+  const headers = {"X-CSRF-Token": csrf};
+  const fixture = await page.request.post("/api/members", {headers, data: {
     member_code: "POLL-ONLY", full_name: "Synthetic Polling Member",
   }});
   assert.equal(fixture.status(), 201);
   const assignment = await page.request.post("/api/members/" + (await fixture.json()).id + "/assign-rfid",
-    {data: {uid: "FA:CE:22:03"}});
+    {headers, data: {uid: "FA:CE:22:03"}});
   assert.equal(assignment.status(), 200);
   const scan = await device(page, "/api/rfid-scan", {node_code: "RFID-01", uid: "FA:CE:22:03"});
   assert.equal((await scan.json()).result, "CHECK_IN");

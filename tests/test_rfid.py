@@ -3,8 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
-import psycopg
-
 from tests.postgres_fixture import PostgreSQLTest, backend
 
 
@@ -72,6 +70,24 @@ class RFIDTests(PostgreSQLTest):
             ).fetchall()
         self.assertEqual(visits, [(first_id, "CLOSED", "RFID"), (second_id, "OPEN", None)])
 
+    def test_legacy_compact_card_is_preserved_and_ambiguous_aliases_are_rejected(self):
+        compact = self.uid.replace(":", "")
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO rfid_credentials (uid, card_type, status)
+                VALUES (%s, 'TEMPORARY', 'AVAILABLE')""", (compact,))
+        duplicate = self.request("POST", "/api/rfid/temp-cards", json={"uid": self.uid})
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(self.walkin().status_code, 201)
+        self.assertEqual(self.scan(self.uid).json["result"], "CHECK_IN")
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT uid FROM rfid_credentials").fetchone()[0], compact)
+            conn.execute("""INSERT INTO rfid_credentials (uid, card_type, status)
+                VALUES (%s, 'TEMPORARY', 'AVAILABLE')""", (self.uid,))
+        self.expire_scan_cooldown()
+        self.assertEqual(self.scan(self.uid).json["result"], "CARD_CONFLICT")
+        self.assertEqual(self.walkin().status_code, 409)
+        self.assert_occupancy(1)
+
     def test_manual_checkout_requires_reason_releases_card_and_audits_once(self):
         card_id = self.register_card()
         self.walkin()
@@ -114,8 +130,12 @@ class RFIDTests(PostgreSQLTest):
         visit_id = self.scan(self.uid).json["visit_id"]
         with self.connect() as conn:
             conn.execute("DROP TABLE audit_logs")
-        with self.assertRaises(psycopg.errors.UndefinedTable):
-            self.request("POST", f"/api/visits/{visit_id}/force-checkout", json={"reason": "Rollback check"})
+        with self.assertLogs("app", level="ERROR") as logs:
+            response = self.request("POST", f"/api/visits/{visit_id}/force-checkout",
+                                    json={"reason": "Rollback check"})
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("audit_logs", response.get_data(as_text=True))
+        self.assertNotIn("Rollback check", " ".join(logs.output))
         self.assert_occupancy(1)
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT status FROM rfid_credentials").fetchone()[0], "ASSIGNED")

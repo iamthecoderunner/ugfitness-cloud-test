@@ -15,6 +15,7 @@ const groups = {
 const historyBuckets = {1: 1, 6: 5, 24: 15, 168: 60};
 const requests = new Set();
 let staffUser = null;
+let csrfToken = null;
 let sessionGeneration = 0;
 let activeView = "monitor";
 let historyData = null;
@@ -56,7 +57,10 @@ async function api(path, options = {}) {
   try {
     const response = await fetch(path, {
       ...options, credentials: "same-origin", cache: "no-store", signal: controller.signal,
-      headers: {"Accept": "application/json", "Content-Type": "application/json", ...options.headers},
+      headers: {
+        "Accept": "application/json", "Content-Type": "application/json",
+        ...(csrfToken && options.method ? {"X-CSRF-Token": csrfToken} : {}), ...options.headers,
+      },
     });
     const data = await response.json().catch(() => null);
     if (generation !== sessionGeneration) throw new DOMException("Session changed", "AbortError");
@@ -104,6 +108,7 @@ function showLogin(message = "") {
     historyData = sampleTime = null;
   }
   staffUser = null;
+  csrfToken = null;
   $("who").textContent = "";
   $("password").value = "";
   $("app").classList.add("hidden");
@@ -112,9 +117,10 @@ function showLogin(message = "") {
   $("loginError").textContent = message;
 }
 
-function showApp(user) {
+function showApp(user, token) {
   sessionGeneration++;
   staffUser = user;
+  csrfToken = token;
   $("bands").classList.toggle("hidden", user.role === "STAFF");
   $("loginBox").classList.add("hidden");
   $("app").classList.remove("hidden");
@@ -140,7 +146,7 @@ $("loginForm").onsubmit = async event => {
     const response = await api("/api/auth/login", {
       method: "POST", body: JSON.stringify({username: $("username").value, password: $("password").value}),
     });
-    showApp(response.user);
+    showApp(response.user, response.csrf_token);
   } catch (error) {
     $("loginError").textContent = error.message;
     $("password").select();
@@ -660,7 +666,7 @@ $("cancelReason").onclick = () => $("reasonDialog").close();
 (async () => {
   try {
     const response = await api("/api/auth/me");
-    if (!staffUser) showApp(response.user);
+    if (!staffUser) showApp(response.user, response.csrf_token);
   } catch {
     if (!staffUser) $("loginBox").classList.remove("hidden");
   }

@@ -60,6 +60,7 @@ class PostgreSQLTest(unittest.TestCase):
         self.enterContext(patch.object(backend, "get_connection", self.connect))
         self.enterContext(patch.dict(backend.app.config, {"TESTING": True}))
         self.client = backend.app.test_client()
+        self.csrf_token = None
 
     def user(self, username, role, active=True):
         # Use a cheaper hash for fixtures. The recovery test exercises production hashing.
@@ -71,14 +72,19 @@ class PostgreSQLTest(unittest.TestCase):
                  username.title(), role, active),
             ).fetchone()[0]
 
-    def request(self, method, path, **kwargs):
+    def request(self, method, path, *, csrf=True, **kwargs):
+        if csrf and self.csrf_token and method in {"POST", "PUT", "PATCH", "DELETE"}:
+            kwargs["headers"] = {"X-CSRF-Token": self.csrf_token, **kwargs.get("headers", {})}
         return self.client.open(path, method=method, base_url=self.base_url, **kwargs)
 
     def login(self, username="staff", password=None):
-        return self.request("POST", "/api/auth/login", json={
+        response = self.request("POST", "/api/auth/login", json={
             "username": username,
             "password": self.password if password is None else password,
         })
+        if response.status_code == 200:
+            self.csrf_token = response.json["csrf_token"]
+        return response
 
     def device_request(self, path, data):
         with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}):

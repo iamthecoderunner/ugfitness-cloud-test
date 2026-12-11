@@ -59,6 +59,39 @@ class AuthTests(PostgreSQLTest):
             response = self.request("GET", "/api/auth/me", headers={"Authorization": f"Bearer {token}"})
             self.assertEqual(response.status_code, 401)
 
+    def test_cookie_writes_require_csrf_and_explicit_bearer_uses_its_own_authentication(self):
+        login = self.login()
+        payload = {"member_code": "CSRF-1", "full_name": "Synthetic Member"}
+        for headers in ({}, {"X-CSRF-Token": "invalid"}):
+            response = self.request("POST", "/api/members", json=payload, csrf=False, headers=headers)
+            self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.request("GET", "/api/members").json["members"], [])
+        self.assertEqual(self.request("POST", "/api/members", json=payload).status_code, 201)
+        token = login.json["token"]
+        bearer = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(self.request("POST", "/api/members", csrf=False, headers=bearer, json={
+            **payload, "member_code": "BEARER-1",
+        }).status_code, 201)
+        self.assertNotIn("csrf_token", self.request("GET", "/api/auth/me", headers=bearer).json)
+        self.assertEqual(self.request("GET", "/api/auth/me",
+                                     headers={"Authorization": "Bearer invalid"}).status_code, 401)
+        self.assertEqual(self.request("POST", "/api/auth/logout", csrf=False).status_code, 403)
+        self.assertEqual(self.request("POST", "/api/auth/logout").status_code, 200)
+
+    def test_request_size_and_response_security(self):
+        self.assertEqual(self.request("POST", "/api/auth/login", data={
+            "username": "staff", "password": self.password,
+        }).status_code, 400)
+        large = self.request("POST", "/api/auth/login", json={"password": "x" * 70_000})
+        self.assertEqual(large.status_code, 413)
+        for path in ("/", "/floor"):
+            response = self.request("GET", path)
+            self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        login = self.login()
+        self.assertEqual(login.headers["Cache-Control"], "no-store")
+        self.assertEqual(self.request("GET", "/api/dashboard/live").headers["Cache-Control"], "no-store")
+
     def test_recovery_changes_only_target_and_revokes_credentials(self):
         token = self.login("admin").json["token"]
         staff = backend.app.test_client()
