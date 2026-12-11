@@ -1399,7 +1399,7 @@ def floor_board():
     return render_template("floor.html", environment='Facility monitor')
 
 
-def floor_response(people, crowd, sample, scan):
+def floor_response(people, crowd, sample, scan, remote=False):
     feedback = None
     if scan:
         feedback = {"CHECK_IN": "Check-in recorded", "CHECKED_IN": "Check-in recorded",
@@ -1409,22 +1409,35 @@ def floor_response(people, crowd, sample, scan):
     label = None
     if age is not None:
         label = "Sample received within the last minute" if age < 60 else f"Last sample {age // 60} min ago"
-    response = jsonify(people=people, crowd=crowd.title(), celsius=float(sample[0]) if sample else None,
-                       humidity=float(sample[1]) if sample else None, sample_label=label, feedback=feedback)
+    payload = dict(people=people, crowd=crowd.title(), celsius=float(sample[0]) if sample else None,
+                   humidity=float(sample[1]) if sample else None, sample_label=label)
+    if remote:
+        payload.update(recorded_at=iso(sample[3]) if sample else None, sample_age_seconds=age)
+    else:
+        payload["feedback"] = feedback
+    response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store"
     return response
 
 @app.get("/api/floor")
 def api_floor():
+    remote = request.args.get("view") == "remote"
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;")
             people = get_occupancy(cur)
             crowd, _, _ = crowd_status(cur, people)
-            cur.execute("""SELECT c.temperature_c, c.humidity_percent, EXTRACT(EPOCH FROM NOW()-c.recorded_at)
-                FROM comfort_readings c JOIN iot_nodes n ON n.id=c.node_id WHERE n.node_code='COMFORT-01'
-                ORDER BY c.recorded_at DESC, c.id DESC LIMIT 1""")
+            cur.execute("""
+                SELECT c.temperature_c, c.humidity_percent,
+                       EXTRACT(EPOCH FROM NOW()-c.recorded_at), c.recorded_at
+                FROM comfort_readings c JOIN iot_nodes n ON n.id=c.node_id
+                WHERE n.node_code='COMFORT-01'
+                ORDER BY c.recorded_at DESC, c.id DESC LIMIT 1;
+                """)
             sample = cur.fetchone()
-            cur.execute("""SELECT result_code FROM rfid_scan_events WHERE scanned_at >= NOW()-INTERVAL '8 seconds'
-                ORDER BY scanned_at DESC, id DESC LIMIT 1""")
-            scan = cur.fetchone()
-    return floor_response(people, crowd, sample, scan)
+            scan = None
+            if not remote:
+                cur.execute("""SELECT result_code FROM rfid_scan_events WHERE scanned_at >= NOW()-INTERVAL '8 seconds'
+                    ORDER BY scanned_at DESC, id DESC LIMIT 1""")
+                scan = cur.fetchone()
+    return floor_response(people, crowd, sample, scan, remote=remote)
