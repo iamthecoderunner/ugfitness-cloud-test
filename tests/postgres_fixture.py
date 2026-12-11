@@ -79,3 +79,10 @@ class PostgreSQLTest(unittest.TestCase):
             "username": username,
             "password": self.password if password is None else password,
         })
+
+    def device_request(self, path, data):
+        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}):
+            return self.request("POST", path, json=data, headers={"X-Device-Key": "synthetic-node-key"})
+
+    def scan(self, uid, node_code="RFID-01"):
+        return self.device_request("/api/rfid-scan", {"uid": uid, "node_code": node_code})

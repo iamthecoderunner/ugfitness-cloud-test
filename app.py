@@ -3,11 +3,13 @@ import os
 import secrets
 from datetime import date, datetime, timedelta
 from functools import wraps
+from zoneinfo import ZoneInfo
 
 import psycopg
 from flask import Flask, jsonify, render_template, request, session
 from dotenv import load_dotenv
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from werkzeug.exceptions import BadRequest
 from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
@@ -28,6 +30,7 @@ app.config.update(
 
 serializer = URLSafeTimedSerializer(app.secret_key, salt="ugfitness-auth")
 DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
+PHILIPPINE_TZ = ZoneInfo("Asia/Manila")
 
 
 # ============================================================
@@ -48,6 +51,52 @@ def iso(value):
     return value.isoformat() if value else None
 
 
+@app.errorhandler(BadRequest)
+def invalid_request(error):
+    return jsonify(status="error", message=error.description), 400
+
+
+def json_body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise BadRequest("Send a JSON object.")
+    return data
+
+
+def text_field(value, label, max_length, *, required=False):
+    if value is None and not required:
+        return None
+    if not isinstance(value, str):
+        raise BadRequest(f"{label} must be text.")
+    value = value.strip()
+    if not value and required:
+        raise BadRequest(f"{label} is required.")
+    if len(value) > max_length or "\0" in value or any("\ud800" <= c <= "\udfff" for c in value):
+        raise BadRequest(f"{label} must be valid text of at most {max_length} characters.")
+    return value or None
+
+
+def date_field(value, label):
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return parsed
+        except ValueError:
+            pass
+    raise BadRequest(f"{label} must be a calendar date in YYYY-MM-DD format.")
+
+
+def membership_dates(data, current_start=None, current_end=None):
+    start = date_field(data["membership_start"], "Membership start") if "membership_start" in data else current_start
+    end = date_field(data["membership_end"], "Membership end") if "membership_end" in data else current_end
+    if start and end and end < start:
+        raise BadRequest("Membership end must be on or after the start.")
+    return start, end
+
+
 def normalize_uid(uid):
     if uid is None:
         return None
@@ -62,11 +111,17 @@ def device_authorized():
     return bool(expected and supplied and secrets.compare_digest(expected, supplied))
 
 
-def get_effective_member_status(account_status, membership_end):
+def philippines_today():
+    return datetime.now(PHILIPPINE_TZ).date()
+
+
+def get_effective_member_status(account_status, membership_start, membership_end, today):
     if account_status != "ACTIVE":
         return "INACTIVE"
-    if membership_end and membership_end < date.today():
+    if membership_end and membership_end < today:
         return "EXPIRED"
+    if membership_start and membership_start > today:
+        return "PENDING"
     return "ACTIVE"
 
 
@@ -471,9 +526,13 @@ def rfid_scan():
                 )
                 open_visit = cur.fetchone()
 
-                effective_status = get_effective_member_status(account_status, membership_end)
+                effective_status = get_effective_member_status(
+                    account_status, membership_start, membership_end, philippines_today()
+                )
                 if not open_visit and effective_status != "ACTIVE":
                     result_code = "MEMBER_EXPIRED" if effective_status == "EXPIRED" else "MEMBER_INACTIVE"
+                    message = (f"Membership starts on {iso(membership_start)}" if effective_status == "PENDING"
+                               else f"Member is {effective_status.lower()}")
                     log_scan(cur, node_id, uid, result_code, f"Member status: {effective_status}")
                     return jsonify({
                         "status": "error",
@@ -482,10 +541,11 @@ def rfid_scan():
                             "member_code": member_code,
                             "full_name": full_name,
                             "membership_status": effective_status,
+                            "membership_start": iso(membership_start),
                             "membership_end": iso(membership_end),
                         },
                         "occupancy": get_occupancy(cur),
-                        "message": f"Member is {effective_status.lower()}",
+                        "message": message,
                     }), 403
 
 
@@ -822,7 +882,11 @@ def comfort_history():
 @app.get("/api/members")
 @require_auth
 def members_list():
-    search = f"%{request.args.get('search', '').strip()}%"
+    search = text_field(request.args.get("search"), "Search", 150) or ""
+    status = request.args.get("status", "")
+    if status not in ("", "ACTIVE", "PENDING", "EXPIRED", "INACTIVE"):
+        raise BadRequest("Unknown membership status filter.")
+    today = philippines_today()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -832,8 +896,9 @@ def members_list():
                 FROM members m
                 LEFT JOIN rfid_credentials r
                   ON r.member_id=m.id AND r.card_type='PERMANENT' AND r.status='ACTIVE'
-                WHERE m.member_code ILIKE %s OR m.full_name ILIKE %s
-                ORDER BY m.full_name;
+                WHERE strpos(lower(m.member_code), lower(%s)) > 0
+                   OR strpos(lower(m.full_name), lower(%s)) > 0
+                ORDER BY m.full_name, m.id;
                 """,
                 (search, search),
             )
@@ -841,11 +906,14 @@ def members_list():
 
     out = []
     for r in rows:
+        effective = get_effective_member_status(r[5], r[3], r[4], today)
+        if status and status != effective:
+            continue
         out.append({
             "id": r[0], "member_code": r[1], "full_name": r[2],
             "membership_start": iso(r[3]), "membership_end": iso(r[4]),
             "account_status": r[5],
-            "effective_status": get_effective_member_status(r[5], r[4]),
+            "effective_status": effective,
             "contact_number": r[6], "notes": r[7], "rfid_uid": r[8],
         })
     return jsonify({"status": "ok", "members": out})
@@ -854,11 +922,15 @@ def members_list():
 @app.post("/api/members")
 @require_roles("STAFF")
 def member_create():
-    data = request.get_json(silent=True) or {}
-    member_code = str(data.get("member_code", "")).strip()
-    full_name = str(data.get("full_name", "")).strip()
-    if not member_code or not full_name:
-        return jsonify({"status": "error", "message": "member_code and full_name are required"}), 400
+    data = json_body()
+    member_code = text_field(data.get("member_code"), "Member code", 50, required=True)
+    full_name = text_field(data.get("full_name"), "Full name", 150, required=True)
+    contact = text_field(data.get("contact_number"), "Contact number", 30)
+    notes = text_field(data.get("notes"), "Notes", 2000)
+    status = data.get("account_status", "ACTIVE")
+    if status not in ("ACTIVE", "INACTIVE"):
+        raise BadRequest("Account status must be ACTIVE or INACTIVE.")
+    start, end = membership_dates(data)
 
     try:
         with get_connection() as conn:
@@ -871,11 +943,7 @@ def member_create():
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
                     RETURNING id;
                     """,
-                    (
-                        member_code, full_name, data.get("membership_start"),
-                        data.get("membership_end"), data.get("account_status", "ACTIVE"),
-                        data.get("contact_number"), data.get("notes"),
-                    ),
+                    (member_code, full_name, start, end, status, contact, notes),
                 )
                 member_id = cur.fetchone()[0]
                 audit(cur, request.current_user["id"], "MEMBER_CREATE", "member", member_id, member_code)
@@ -887,36 +955,41 @@ def member_create():
 @app.put("/api/members/<int:member_id>")
 @require_roles("STAFF")
 def member_update(member_id):
-    data = request.get_json(silent=True) or {}
-    allowed_status = data.get("account_status")
-    if "account_status" in data and allowed_status not in ("ACTIVE", "INACTIVE"):
-        return jsonify({"status": "error", "message": "Invalid account_status"}), 400
+    data = json_body()
+    status = data.get("account_status")
+    if "account_status" in data and status not in ("ACTIVE", "INACTIVE"):
+        raise BadRequest("Account status must be ACTIVE or INACTIVE.")
+    full_name = (text_field(data["full_name"], "Full name", 150, required=True)
+                 if "full_name" in data else None)
+    contact = text_field(data.get("contact_number"), "Contact number", 30)
+    notes = text_field(data.get("notes"), "Notes", 2000)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT membership_start, membership_end FROM members WHERE id=%s FOR UPDATE;", (member_id,))
+            existing_dates = cur.fetchone()
+            if not existing_dates:
+                return jsonify(status="error", message="Member not found"), 404
+            changes_dates = "membership_start" in data or "membership_end" in data
+            start, end = membership_dates(data, *existing_dates) if changes_dates else existing_dates
             cur.execute(
                 """
                 UPDATE members
                 SET full_name=COALESCE(%s, full_name),
-                    membership_start=COALESCE(%s, membership_start),
-                    membership_end=COALESCE(%s, membership_end),
+                    membership_start=%s,
+                    membership_end=%s,
                     account_status=COALESCE(%s, account_status),
                     contact_number=CASE WHEN %s THEN %s ELSE contact_number END,
                     notes=CASE WHEN %s THEN %s ELSE notes END,
                     updated_at=NOW()
                 WHERE id=%s
-                RETURNING id;
                 """,
                 (
-                    data.get("full_name"), data.get("membership_start"),
-                    data.get("membership_end"), allowed_status,
-                    "contact_number" in data, data.get("contact_number"),
-                    "notes" in data, data.get("notes"), member_id,
+                    full_name, start, end, status,
+                    "contact_number" in data, contact,
+                    "notes" in data, notes, member_id,
                 ),
             )
-            row = cur.fetchone()
-            if not row:
-                return jsonify({"status": "error", "message": "Member not found"}), 404
             audit(cur, request.current_user["id"], "MEMBER_UPDATE", "member", member_id, None)
     return jsonify({"status": "ok"})
 

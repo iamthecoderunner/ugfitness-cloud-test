@@ -14,7 +14,7 @@ header h1{font-size:18px;margin:0}.muted{color:#6b7280}.small{font-size:12px}
 .kpi{font-size:30px;font-weight:750;margin:5px 0}.label{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280}
 .badge{display:inline-block;padding:5px 9px;border-radius:999px;background:#eef2f7;font-size:12px;font-weight:700}
 .badge.ONLINE,.badge.LOW,.badge.ACTIVE{background:#dcfce7;color:#166534}
-.badge.STALE,.badge.MODERATE,.badge.EXPIRED{background:#fef3c7;color:#92400e}
+.badge.STALE,.badge.MODERATE,.badge.EXPIRED,.badge.PENDING{background:#fef3c7;color:#92400e}
 .badge.OFFLINE,.badge.HIGH,.badge.INACTIVE{background:#fee2e2;color:#991b1b}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #eee;vertical-align:top}
@@ -22,6 +22,10 @@ button,input,select,textarea{font:inherit;border:1px solid #d1d5db;border-radius
 button{cursor:pointer;background:#111;color:#fff;border-color:#111}.secondary{background:#fff;color:#111}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.section-title{display:flex;justify-content:space-between;align-items:center;gap:10px}
 #loginBox{max-width:390px;margin:80px auto}.form{display:grid;gap:10px}.error{color:#b91c1c;font-size:13px}
+.form label{display:grid;gap:4px}.form-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+.actions{display:flex;gap:6px;flex-wrap:wrap}.table-scroll{overflow-x:auto}
+dialog{max-width:min(440px,calc(100% - 24px));border:1px solid #cfdbd4;border-radius:14px;padding:20px}
+dialog::backdrop{background:#102f29aa}
 nav{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0}nav button{background:#fff;color:#111}nav button.active{background:#111;color:#fff}
 canvas{width:100%;height:170px;border:1px solid #eee;border-radius:10px}
 @media(max-width:850px){.grid{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}}
@@ -96,18 +100,44 @@ body{background:#f2f5f1;color:#182e29;font-family:'Segoe UI',Arial,sans-serif}
 
   <section id="members" class="hidden">
     <div class="card">
-      <div class="section-title"><h3>Members</h3><button onclick="showMemberForm()">Add member</button></div>
-      <form id="memberSearch" class="toolbar"><label>Find member <input id="query" type="search" placeholder="Name or member code"></label><button>Search</button></form>
-      <div id="memberForm" class="form hidden">
-        <input id="mCode" placeholder="Member code">
-        <input id="mName" placeholder="Full name">
-        <input id="mStart" type="date">
-        <input id="mEnd" type="date">
-        <input id="mContact" placeholder="Contact number">
-        <button onclick="createMember()">Save member</button>
+      <div class="section-title"><h3>Members</h3><button id="addMember">Add member</button></div>
+      <form id="memberSearch" class="toolbar">
+        <label>Find member <input id="query" type="search" placeholder="Name or member code" maxlength="150"></label>
+        <label>Membership <select id="memberFilter"><option value="">All statuses</option><option>ACTIVE</option><option>PENDING</option><option>EXPIRED</option><option>INACTIVE</option></select></label>
+        <button>Search</button>
+      </form>
+      <form id="memberForm" class="form hidden">
+        <h4 id="memberFormTitle"></h4>
+        <div id="memberIdentityFields" class="form form-grid">
+          <label>Member code <input id="mCode" maxlength="50" required></label>
+          <label>Full name <input id="mName" maxlength="150" required></label>
+          <label>Account status <select id="mStatus"><option>ACTIVE</option><option>INACTIVE</option></select></label>
+          <label>Contact number <input id="mContact" type="tel" maxlength="30"></label>
+          <label>Notes <textarea id="mNotes" rows="2" maxlength="2000"></textarea></label>
+        </div>
+        <div class="form form-grid">
+          <label>Membership start <input id="mStart" type="date" aria-describedby="memberDateHelp"></label>
+          <label>Membership ends <input id="mEnd" type="date" aria-describedby="memberDateHelp"></label>
+        </div>
+        <small id="memberDateHelp">Dates use Philippine time. The end date is inclusive.</small>
+        <div class="actions"><button id="saveMember">Save member</button><button type="button" id="cancelMember" class="secondary">Cancel</button></div>
+        <p id="memberFormError" class="error" role="alert"></p>
+      </form>
+      <p id="memberNotice" role="status"></p>
+      <p id="memberListStatus" role="status"></p>
+      <div class="table-scroll" tabindex="0" aria-label="Member list">
+        <table><thead><tr><th>Code</th><th>Name</th><th>Status</th><th>Membership</th><th>RFID</th><th>Actions</th></tr></thead><tbody id="membersBody"></tbody></table>
       </div>
-      <table><thead><tr><th>Code</th><th>Name</th><th>Status</th><th>Membership</th><th>RFID</th><th>Action</th></tr></thead><tbody id="membersBody"></tbody></table>
     </div>
+    <dialog id="cardDialog" aria-labelledby="cardDialogTitle">
+      <form id="cardForm" class="form">
+        <h3 id="cardDialogTitle">Assign member card</h3>
+        <p id="cardHelp"></p>
+        <label>Permanent RFID UID <input id="memberCardUid" placeholder="AA:BB:CC:DD" maxlength="80" required></label>
+        <div class="actions"><button id="saveMemberCard">Assign card</button><button type="button" class="secondary" onclick="$('cardDialog').close()">Cancel</button></div>
+        <p id="cardError" class="error" role="alert"></p>
+      </form>
+    </dialog>
   </section>
 
   <section id="walkins" class="hidden">
@@ -257,28 +287,131 @@ function plotReadings(canvas, points, field, unit) {
 function drawChart(rows){ plotReadings($('chart'),rows,'temperature_f','°F'); }
 $("bandForm").onsubmit=async e=>{e.preventDefault();try{await api("/api/settings/crowd",{method:"PUT",body:JSON.stringify({low_max:Number($("bandLow").value),moderate_max:Number($("bandMed").value)})});$("bandStatus").textContent="Bands updated";await refreshAll()}catch(err){$("bandStatus").textContent=err.message}};
 async function forceCheckout(id){const reason=prompt("Reason for manual correction:");if(!reason)return;try{await api(`/api/visits/${id}/force-checkout`,{method:"POST",body:JSON.stringify({reason})});await refreshGroup("live",true)}catch(e){alert(e.message)}}
-function showMemberForm(){$("memberForm").classList.toggle("hidden")}
-$("memberSearch").onsubmit=e=>{e.preventDefault();loadMembers().catch(e=>alert(e.message))};
-function assignCard(member) {
+let editingMember = null, assigningMember = null, memberSearchVersion = 0, renewing = false;
+function showMemberForm(member=null, renew=false) {
+  editingMember = member;
+  renewing = renew;
+  $("memberForm").reset();
+  $("memberIdentityFields").classList.toggle("hidden", renew);
+  $("memberFormTitle").textContent = !member ? "Register member" :
+    (renew ? "Renew membership for " : "Edit ") + member.full_name;
+  $("mCode").readOnly = Boolean(member);
+  $("mCode").value = member?.member_code ?? "";
+  $("mName").value = member?.full_name ?? "";
+  $("mStatus").value = member?.account_status ?? "ACTIVE";
+  $("mContact").value = member?.contact_number ?? "";
+  $("mNotes").value = member?.notes ?? "";
+  $("mStart").value = member?.membership_start ?? "";
+  $("mEnd").value = member?.membership_end ?? "";
+  $("mEnd").required = renew;
+  $("saveMember").textContent = renew ? "Save renewal" : "Save member";
+  $("memberFormError").textContent = "";
+  $("memberNotice").textContent = "";
+  $("memberForm").classList.remove("hidden");
+  $(renew ? "mEnd" : member ? "mName" : "mCode").focus();
+}
+function actionButton(label, action) {
   const button=document.createElement("button");
-  button.textContent="Assign card";
-  button.className="secondary";
-  button.onclick=async()=>{
-    const uid=prompt("Permanent card UID for "+member.full_name);
-    if(!uid)return;
-    try{await api("/api/members/"+member.id+"/assign-rfid",{method:"POST",body:JSON.stringify({uid})});await loadMembers()}catch(e){alert(e.message)}
-  };
+  button.type = "button";
+  button.textContent = label;
+  button.className = "secondary";
+  button.onclick = action;
   return button;
 }
-async function loadMembers() {
-  const {members} = await api("/api/members?search="+encodeURIComponent($("query").value));
-  renderRows("membersBody", members.map(m => [
-    m.member_code, m.full_name, badge(m.effective_status),
-    [m.membership_start || "-", m.membership_end || "-"].join(" to "),
-    m.rfid_uid || "-", assignCard(m)
-  ]));
+function memberActions(member) {
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  actions.append(
+    actionButton("Edit", () => showMemberForm(member)),
+    actionButton("Renew", () => showMemberForm(member, true)),
+    actionButton(member.rfid_uid ? "Replace card" : "Assign card", () => {
+      assigningMember = member;
+      $("cardForm").reset();
+      $("cardDialogTitle").textContent = member.rfid_uid ? "Replace member card" : "Assign member card";
+      $("cardHelp").textContent = member.rfid_uid
+        ? "This deactivates " + member.rfid_uid + " for " + member.full_name + "."
+        : "Assign a permanent card to " + member.full_name + ".";
+      $("cardError").textContent = "";
+      $("cardDialog").showModal();
+    })
+  );
+  return actions;
 }
-async function createMember(){try{await api("/api/members",{method:"POST",body:JSON.stringify({member_code:$("mCode").value,full_name:$("mName").value,membership_start:$("mStart").value||null,membership_end:$("mEnd").value||null,contact_number:$("mContact").value})});$("memberForm").classList.add("hidden");loadMembers()}catch(e){alert(e.message)}}
+async function loadMembers() {
+  const version = ++memberSearchVersion;
+  $("memberListStatus").textContent = "Loading members…";
+  const params = new URLSearchParams({search: $("query").value, status: $("memberFilter").value});
+  try {
+    const {members} = await api("/api/members?" + params);
+    if (version !== memberSearchVersion) return;
+    renderRows("membersBody", members.map(member => [
+      member.member_code, member.full_name, badge(member.effective_status),
+      [member.membership_start || "No start date", member.membership_end || "No end date"].join(" to "),
+      member.rfid_uid || "Unassigned", memberActions(member)
+    ]));
+    $("memberListStatus").textContent = members.length ? "" : "No members match this search.";
+  } catch (error) {
+    if (version === memberSearchVersion) $("memberListStatus").textContent = error.message;
+  }
+}
+$("memberSearch").onsubmit = event => { event.preventDefault(); loadMembers(); };
+$("memberFilter").onchange = loadMembers;
+$("addMember").onclick = () => showMemberForm();
+$("cancelMember").onclick = () => $("memberForm").classList.add("hidden");
+$("memberForm").onsubmit = async event => {
+  event.preventDefault();
+  const member = editingMember;
+  const renew = renewing;
+  const dates = {membership_start: $("mStart").value || null, membership_end: $("mEnd").value || null};
+  let data = renew ? dates : {
+    ...dates, member_code: $("mCode").value.trim(), full_name: $("mName").value.trim(),
+    account_status: $("mStatus").value, contact_number: $("mContact").value.trim() || null,
+    notes: $("mNotes").value.trim() || null,
+  };
+  $("memberFormError").textContent = "";
+  if (dates.membership_start && dates.membership_end && dates.membership_end < dates.membership_start) {
+    $("memberFormError").textContent = "Membership end must be on or after the start.";
+    return;
+  }
+  if (member) {
+    data = Object.fromEntries(Object.entries(data).filter(([field, value]) => member[field] !== value));
+    if (!Object.keys(data).length) {
+      $("memberFormError").textContent = "Change a field before saving.";
+      return;
+    }
+    if (data.account_status === "INACTIVE" && !confirm("Mark " + member.full_name + " inactive?")) return;
+  }
+  $("saveMember").disabled = true;
+  try {
+    await api(member ? "/api/members/" + member.id : "/api/members", {
+      method: member ? "PUT" : "POST", body: JSON.stringify(data)
+    });
+    $("memberForm").classList.add("hidden");
+    $("memberNotice").textContent = renew ? "Membership renewed." : member ? "Member updated." : "Member registered.";
+    await loadMembers();
+  } catch (error) {
+    $("memberFormError").textContent = error.message;
+  } finally {
+    $("saveMember").disabled = false;
+  }
+};
+$("cardForm").onsubmit = async event => {
+  event.preventDefault();
+  $("saveMemberCard").disabled = true;
+  $("cardError").textContent = "";
+  try {
+    await api("/api/members/" + assigningMember.id + "/assign-rfid", {
+      method: "POST", body: JSON.stringify({uid: $("memberCardUid").value})
+    });
+    $("cardDialog").close();
+    $("memberNotice").textContent = "Member card assigned.";
+    await loadMembers();
+  } catch (error) {
+    $("cardError").textContent = error.message;
+  } finally {
+    $("saveMemberCard").disabled = false;
+  }
+};
 async function loadWalkins() {
   const [c, w] = await Promise.all([api("/api/rfid/temp-cards"), api("/api/walkins")]);
   const select=$("wUid"); const previous=select.value; select.replaceChildren(new Option("Choose a card","")); for(const card of c.cards.filter(x=>x.card_status==="AVAILABLE")) select.add(new Option(card.uid,card.uid)); select.value=previous;
