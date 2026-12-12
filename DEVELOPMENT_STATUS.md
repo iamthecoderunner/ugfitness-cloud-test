@@ -1,5 +1,11 @@
 # UG Fitness development checkpoint
 
+## Patch 03 ESP32 review checkpoint
+
+- `fix/rfid-heartbeat` starts at verified `main` commit `6a76bc758f792a66716bb169f9876b05bdd88ff4`, whose tree matches the deployed `3343ac275e4261a7c14548ea0715973ae3d5355d`. The owner reports 24 passed production checks, zero failed and one device-heartbeat check intentionally skipped.
+- RFID-01 attempts a startup heartbeat after Wi-Fi and NTP and continues every 30 seconds during inactivity. The reader suppresses rapid repeat taps and sends each accepted scan once. Both sketches share verified HTTPS and saved-profile reconnection. COMFORT-01 retains 15-second sampling.
+- Both sketches compiled for the classic ESP32 with synthetic credentials. Nineteen isolated device API tests and a simulated RFID schedule and privacy check passed. The separate owner window covers both uploads, credential rotation and physical acceptance. [Windows firmware guide and build measurements](firmware/README.md)
+
 ## Final consolidated release checkpoint
 
 - `development/defense-readiness` fast-forwarded from `09ef8eb65b73039ba5b8baf508bd97b7bff3d4c9` to the reviewed QA checkpoint `499c5dc32ad9575ab50eb3dbfc54b8d69db28b0a`. The follow-up documentation commit contains the consolidated owner procedure. Use `git rev-parse HEAD` on the development branch and match the full SHA in Draft PR #1.

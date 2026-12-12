@@ -7,3 +7,4 @@ __pycache__/
 **/device_private.h
 
 **/SETUP-WIFI-PASSWORD.txt
+firmware/*/build/

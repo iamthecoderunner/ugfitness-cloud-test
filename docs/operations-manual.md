@@ -31,7 +31,7 @@ Keep member names, UID values, contact details and audit records in authorized s
 ### Firmware provisioning and incident response
 
 - Inventory the two installed ESP32 builds and protect their private headers. RFID-01 uses MFRC522 SPI with SCK 18, MISO 19, MOSI 23, SS 5 and RST 22. COMFORT-01 uses SHT31 at I²C address 0x44 with SDA 21 and SCL 22. Use the wiring and voltage approved for the exact boards. The sketches depend on the ESP32 Arduino core, WiFiManager, MFRC522 and Adafruit SHT31 support.
-- During an approved preparation window, use the repository provisioning script from a trusted Windows PowerShell session or the approved equivalent. It validates the configured HTTPS endpoint certificate and provisions local `device_private.h` and setup-password files. Keep those files and device keys out of the repository and defense materials. The firmware uses NTP for certificate time validation.
+- During an approved preparation window, follow the Windows firmware guide to provision local private headers and per-board setup-password files. The provisioner checks the approved CA fingerprint, and HTTPS on both boards waits for NTP synchronization. [Windows firmware guide](../firmware/README.md)
 - Treat a reported device key exposure as an open incident. Scope the affected nodes, inspect authorized activity, coordinate a shared replacement on both boards and Azure, and verify new readings, heartbeat and retired-key denial through the incident procedure. Track approval, change time, expected interruption and recovery privately. Preserve the credential rotation and application rollback decisions separately. [Rotation and security guide](security-review.md)
 
 ### Troubleshooting and maintenance

@@ -159,13 +159,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Post-deployment smoke failed. Hold acceptance 
 
 ## 6. Coordinate device rotation and physical acceptance
 
-Treat the reported device-key exposure as an open incident. In a separately approved window, prepare a replacement in the owner's secret store and stage both ESP32 builds privately. Use Arduino tooling with ESP32 board support, WiFiManager, MFRC522, Adafruit SHT31 and Adafruit BusIO. The following PowerShell utility verifies the configured endpoint certificate and prompts for the replacement key. It creates ignored device headers and setup-password files beside the sketches.
-
-```powershell
-& .\firmware\Prepare-Readers.ps1
-```
-
-If Windows blocks the script under your execution policy, obtain the approved script execution route. Coordinate the authorized Azure key change and provisioning of both boards using the same replacement. Record the expected gap while devices transition. Verify a fresh RFID-01 heartbeat, a fresh COMFORT-01 sample and retired-key denial through the approved incident procedure. **Stop** if either board lacks fresh authenticated data, identity or TLS trust differs, or the retired key is still accepted. [Rotation and incident procedures](security-review.md)
+Treat the reported device-key exposure as an open incident. In a separately approved window, follow the Windows firmware guide to verify the public root CA, stage both private configurations, and coordinate the Azure key cutover with both uploads. Verify fresh data from both boards and retired-key denial. **Stop** if either board lacks fresh authenticated data, identity or TLS trust differs, or the retired key is still accepted. [Windows firmware guide](../firmware/README.md) · [Rotation and incident procedures](security-review.md)
 
 Use authorized test cards and records for physical acceptance. Verify eligible, expired, inactive and unknown card outcomes, repeat-tap handling, paired check-in and checkout and a walk-in card that returns to the pool. Compare settled occupancy across the ledger, staff view, floor and Android. Record synchronized timing, actual sensor/reference comparisons with calibrated instruments, node disconnection and recovery, and phone staff sign-in, automatic refresh, background/resume and reconnection. Use the preserved debug APK only for approved test purposes and follow the owner signing procedure for distribution. **Stop acceptance** on a mismatch, unexpected visit or missing physical evidence. [Owner checklist](owner-acceptance.md) · [Physical recording sheets](technical-evaluation.md) · [Android signing procedure](../flutter_monitor/README.md)
 
