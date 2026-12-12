@@ -3,88 +3,126 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Staff dashboard | Underground Fitness Gym</title>
+<title>UG Control | Underground Fitness Gym</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='ug-tokens.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
-
+<link rel="stylesheet" href="{{ url_for('static', filename='analytics.css') }}">
 </head>
 <body>
+<a id="skipDashboard" class="skip-link hidden" href="#workArea">Skip to workspace</a>
 <header class="site-header">
   <div class="header-inner">
-    <div><strong>Underground Fitness Gym</strong><span class="header-label">Staff dashboard</span></div>
-    <div class="header-account"><span id="who"></span><button id="logoutBtn" class="secondary hidden">Sign out</button></div>
+    <span class="wordmark"><strong>UG FITNESS</strong><span>CONTROL</span></span>
+    <div id="accountBar" class="header-account hidden">
+      <span id="consoleStatus" class="console-status" role="status">Waiting for feeds</span>
+      <span id="who" class="staff-account"></span>
+      <button id="logoutBtn" class="secondary">Sign out</button>
+    </div>
   </div>
 </header>
 
-<main id="loginBox" class="card login-card">
-  <h1>Staff sign in</h1>
-  <form id="loginForm" class="form">
-    <label>Username <input id="username" autocomplete="username" maxlength="80" required></label>
-    <label>Password <input id="password" type="password" autocomplete="current-password" maxlength="1024" required></label>
-    <button id="signIn">Sign in</button>
-    <p id="loginError" class="error" role="alert"></p>
-  </form>
+<main id="loginBox" class="login-layout">
+  <div class="login-identity">
+    <div class="login-name">UNDERGROUND<br>FITNESS</div>
+    <a href="/floor">Open gym floor display <span class="external-arrow" aria-hidden="true"></span></a>
+  </div>
+  <div class="card login-card">
+    <h1>Staff sign in</h1>
+    <form id="loginForm" class="form">
+      <label>Username <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="80" required></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" aria-describedby="loginError" maxlength="1024" required></label>
+      <p id="loginError" class="error" role="alert"></p>
+      <button id="signIn">Sign in</button>
+    </form>
+  </div>
 </main>
 
-<main id="app" class="wrap hidden">
+<div id="app" class="staff-shell hidden">
+  <aside class="sidebar">
+    <nav id="staffNav" aria-label="Staff workspace">
+      <button class="active" data-view="monitor" aria-controls="monitor" aria-pressed="true"><span class="nav-mark overview-mark" aria-hidden="true"></span>Monitoring</button>
+      <button data-view="members" aria-controls="members" aria-pressed="false"><span class="nav-mark members-mark" aria-hidden="true"></span>Members</button>
+      <button data-view="walkins" aria-controls="walkins" aria-pressed="false"><span class="nav-mark walkins-mark" aria-hidden="true"></span>Walk-ins</button>
+      <a id="settingsNav" class="settings-link hidden" href="#bands"><span class="nav-mark settings-mark" aria-hidden="true"></span>Settings</a>
+      <a class="floor-link" href="/floor" target="_blank" rel="noopener" aria-label="Floor display, opens in a new tab">Floor display <span class="external-arrow" aria-hidden="true"></span></a>
+    </nav>
+  </aside>
+  <main id="workArea" class="workspace" tabindex="-1">
   <p id="sessionNotice" class="error" role="alert"></p>
-  <nav aria-label="Staff dashboard">
-    <button class="active" data-view="monitor" aria-controls="monitor" aria-pressed="true">Monitoring</button>
-    <button data-view="members" aria-controls="members" aria-pressed="false">Members</button>
-    <button data-view="walkins" aria-controls="walkins" aria-pressed="false">Walk-ins</button>
-    <a href="/floor" target="_blank" rel="noopener" aria-label="Floor display, opens in a new tab">Floor display</a>
-  </nav>
 
   <section id="monitor" aria-labelledby="monitorHeading">
     <div class="section-title page-title">
-      <h1 id="monitorHeading">Facility overview</h1>
+      <h1 id="monitorHeading" tabindex="-1">Facility overview</h1>
       <button id="refreshAll" class="secondary">Refresh data</button>
     </div>
     <ul id="sync" class="sync" aria-label="Data refresh status"></ul>
-    <div class="grid">
-      <article class="card occupancy-card"><h2 class="label">Estimated occupancy</h2><p id="occupancy" class="kpi">—</p><small>People currently checked in</small></article>
-      <article class="card"><h2 class="label">Crowd advisory</h2><p class="kpi"><span id="crowd" class="badge">—</span></p><p id="thresholds" class="small muted"></p></article>
-      <article class="card"><h2 class="label">Temperature</h2><p id="tempC" class="kpi">—</p><p id="tempF" class="small muted"></p></article>
-      <article class="card"><h2 class="label">Relative humidity</h2><p id="humidity" class="kpi">—</p><p id="readingAt" class="small muted">Waiting for a sensor reading</p></article>
+    <div class="grid metrics">
+      <article class="card metric occupancy-card"><h2 class="label">Estimated occupancy</h2><p id="occupancy" class="kpi">—</p><small>Open check-ins</small></article>
+      <article class="card metric crowd-card"><h2 class="label">Crowd advisory</h2><p class="kpi"><span id="crowd" class="badge">—</span></p><ol id="thresholds" class="crowd-bands" role="list" aria-label="Management-configured crowd advisory ranges"></ol></article>
+      <article class="card metric temperature-card"><h2 class="label">Temperature</h2><p id="tempC" class="kpi">—</p><p id="tempF" class="small muted"></p></article>
+      <article class="card metric humidity-card"><h2 class="label">Relative humidity</h2><p id="humidity" class="kpi">—</p><p id="readingAt" class="small muted">Waiting for a sensor reading</p></article>
     </div>
 
     <div class="two">
       <article class="card">
-        <h2>Current occupants</h2>
+        <h2 id="occupantsHeading">Current occupants</h2>
         <p id="checkoutNotice" role="status"></p>
-        <div class="table-scroll monitor-table" tabindex="0" aria-label="Current occupants"><table><thead><tr><th>Name</th><th>Type</th><th>Check-in (PHT)</th><th>Action</th></tr></thead><tbody id="occupantsBody"></tbody></table></div>
+        <div class="table-scroll monitor-table" tabindex="0" role="region" aria-labelledby="occupantsHeading"><table><thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Check-in (PHT)</th><th scope="col">Action</th></tr></thead><tbody id="occupantsBody"></tbody></table></div>
       </article>
       <article class="card">
-        <h2>Recent RFID activity</h2>
-        <div class="table-scroll monitor-table" tabindex="0" aria-label="Recent RFID activity"><table><thead><tr><th>Result</th><th>Message</th><th>Time (PHT)</th></tr></thead><tbody id="activityBody"></tbody></table></div>
+        <h2 id="activityHeading">Recent RFID activity</h2>
+        <div class="table-scroll monitor-table" tabindex="0" role="region" aria-labelledby="activityHeading"><table><thead><tr><th scope="col">Result</th><th scope="col">Message</th><th scope="col">Time (PHT)</th></tr></thead><tbody id="activityBody"></tbody></table></div>
       </article>
     </div>
 
-    <article class="card chart-card">
-      <div class="section-title">
-        <h2>Environmental history</h2>
+    <article id="environmentHistory" class="card chart-card" aria-labelledby="historyHeading">
+      <div class="section-title history-heading">
+        <h2 id="historyHeading">Environmental history</h2>
         <label>Time range <select id="historyRange"><option value="1">Last hour</option><option value="6">Last 6 hours</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option></select></label>
       </div>
-      <p id="historyNote" class="muted small" role="status">Waiting for history</p>
-      <div class="chart-grid">
-        <figure><figcaption>Temperature (°C)</figcaption><canvas id="temperatureChart" role="img" aria-label="Temperature averages over time"></canvas><p id="temperatureSummary" class="small muted"></p></figure>
-        <figure><figcaption>Relative humidity (%)</figcaption><canvas id="humidityChart" role="img" aria-label="Humidity averages over time"></canvas><p id="humiditySummary" class="small muted"></p></figure>
+      <div class="history-status muted small">
+        <p id="historyNote" role="status">Waiting for history</p>
+        <p id="historyFreshness"></p>
       </div>
+      <div id="historyPlots" class="chart-grid" hidden>
+        <figure>
+          <figcaption id="temperatureCaption">Temperature (°C)</figcaption>
+          <canvas id="temperatureChart" role="img" aria-labelledby="temperatureCaption" aria-describedby="temperatureSummary historyCoverage"></canvas>
+          <p id="temperatureSummary" class="small muted"></p>
+        </figure>
+        <figure>
+          <figcaption id="humidityCaption">Relative humidity (%)</figcaption>
+          <canvas id="humidityChart" role="img" aria-labelledby="humidityCaption" aria-describedby="humiditySummary historyCoverage"></canvas>
+          <p id="humiditySummary" class="small muted"></p>
+        </figure>
+      </div>
+      <p id="historyCoverage" class="history-coverage small muted" hidden></p>
+      <details id="historyTable" class="history-access" hidden>
+        <summary>View recorded intervals</summary>
+        <p class="small muted">The first and last intervals may be partial. Gaps indicate intervals without samples.</p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Recorded environmental intervals">
+          <table>
+            <thead><tr><th scope="col">Interval start (PHT)</th><th scope="col">Temperature (°C)</th><th scope="col">Humidity (%)</th></tr></thead>
+            <tbody id="historyRows"></tbody>
+          </table>
+        </div>
+      </details>
     </article>
 
     <div class="two">
       <article class="card">
-        <h2>IoT devices</h2>
-        <div class="table-scroll" tabindex="0" aria-label="IoT devices"><table><thead><tr><th>Node</th><th>Location</th><th>Status</th><th>Last seen (PHT)</th></tr></thead><tbody id="nodesBody"></tbody></table></div>
+        <h2 id="nodesHeading">IoT devices</h2>
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="nodesHeading"><table><thead><tr><th scope="col">Node</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Last seen (PHT)</th></tr></thead><tbody id="nodesBody"></tbody></table></div>
       </article>
       <article class="card">
-        <h2>Open alerts</h2>
+        <h2 id="alertsHeading">Open alerts</h2>
         <p id="alertStatus" class="small muted" role="status"></p>
-        <div class="table-scroll monitor-table" tabindex="0" aria-label="Open alerts"><table><thead><tr><th>Received (PHT)</th><th>Condition</th><th>Action</th></tr></thead><tbody id="alertBody"></tbody></table></div>
+        <div class="table-scroll monitor-table" tabindex="0" role="region" aria-labelledby="alertsHeading"><table><thead><tr><th scope="col">Received (PHT)</th><th scope="col">Condition</th><th scope="col">Action</th></tr></thead><tbody id="alertBody"></tbody></table></div>
       </article>
     </div>
     <article class="card bands hidden" id="bands">
-      <h2>Crowd advisory bands</h2>
-      <p class="small muted">These operational thresholds are set by management.</p>
+      <h2 id="bandsHeading" tabindex="-1">Crowd advisory bands</h2>
+      <p class="small muted">Management sets these thresholds to guide daily operations.</p>
       <form id="bandForm" class="toolbar">
         <label>Low through <input type="number" id="bandLow" min="0" required></label>
         <label>Moderate through <input type="number" id="bandMed" min="1" required></label>
@@ -94,8 +132,8 @@
     </article>
   </section>
 
-  <section id="members" class="hidden">
-    <h1 class="page-title">Members</h1>
+  <section id="members" class="hidden" aria-labelledby="membersHeading">
+    <h1 id="membersHeading" class="page-title" tabindex="-1">Members</h1>
     <div class="card">
       <div class="section-title"><h2>Member directory</h2><button id="addMember">Add member</button></div>
       <form id="memberSearch" class="toolbar">
@@ -122,23 +160,30 @@
       </form>
       <p id="memberNotice" role="status"></p>
       <p id="memberListStatus" role="status"></p>
-      <div class="table-scroll" tabindex="0" aria-label="Member list">
-        <table><thead><tr><th>Code</th><th>Name</th><th>Status</th><th>Membership</th><th>RFID</th><th>Actions</th></tr></thead><tbody id="membersBody"></tbody></table>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Member list">
+        <table><thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Membership</th><th scope="col">RFID</th><th scope="col">Actions</th></tr></thead><tbody id="membersBody"></tbody></table>
       </div>
     </div>
     <dialog id="cardDialog" aria-labelledby="cardDialogTitle">
       <form id="cardForm" class="form">
         <h3 id="cardDialogTitle">Assign member card</h3>
         <p id="cardHelp"></p>
-        <label>Permanent RFID UID <input id="memberCardUid" placeholder="AA:BB:CC:DD" maxlength="80" required></label>
+        <label>Permanent RFID UID <input id="memberCardUid" placeholder="AA:BB:CC:DD" maxlength="80" required autofocus></label>
         <div class="actions"><button id="saveMemberCard">Assign card</button><button type="button" class="secondary" id="cancelCard">Cancel</button></div>
         <p id="cardError" class="error" role="alert"></p>
       </form>
     </dialog>
+    <dialog id="inactivateDialog" aria-labelledby="inactivateTitle" aria-describedby="inactivateHelp">
+      <form method="dialog" class="form">
+        <h3 id="inactivateTitle">Mark member inactive?</h3>
+        <p id="inactivateHelp"></p>
+        <div class="actions"><button value="cancel" class="secondary" autofocus>Cancel</button><button value="apply">Mark inactive</button></div>
+      </form>
+    </dialog>
   </section>
 
-  <section id="walkins" class="hidden">
-    <h1 class="page-title">Walk-ins and temporary cards</h1>
+  <section id="walkins" class="hidden" aria-labelledby="walkinsHeading">
+    <h1 id="walkinsHeading" class="page-title" tabindex="-1">Walk-ins and temporary cards</h1>
     <p id="walkinListStatus" role="status"></p>
     <div class="two">
       <div class="card">
@@ -149,8 +194,8 @@
           <p id="tempNotice" role="status"></p>
         </form>
         <h3>Temporary cards</h3>
-        <div class="table-scroll" tabindex="0" aria-label="Temporary cards">
-          <table><thead><tr><th>UID</th><th>Status</th><th>Assigned to</th><th>Action</th></tr></thead><tbody id="tempCardsBody"></tbody></table>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Temporary cards">
+          <table><thead><tr><th scope="col">UID</th><th scope="col">Status</th><th scope="col">Assigned to</th><th scope="col">Action</th></tr></thead><tbody id="tempCardsBody"></tbody></table>
         </div>
       </div>
       <div class="card">
@@ -163,7 +208,7 @@
           <p id="walkinNotice" role="status"></p>
         </form>
         <h3>Recent walk-ins</h3>
-        <div class="table-scroll" tabindex="0" aria-label="Recent walk-ins"><table><thead><tr><th>Name</th><th>RFID</th><th>Created (PHT)</th></tr></thead><tbody id="walkinsBody"></tbody></table></div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Recent walk-ins"><table><thead><tr><th scope="col">Name</th><th scope="col">RFID</th><th scope="col">Created (PHT)</th></tr></thead><tbody id="walkinsBody"></tbody></table></div>
       </div>
     </div>
   </section>
@@ -171,12 +216,13 @@
     <form id="reasonForm" class="form">
       <h3 id="reasonTitle"></h3>
       <p id="reasonHelp"></p>
-      <label>Reason <textarea id="operationReason" maxlength="500" rows="3" required></textarea></label>
+      <label>Reason <textarea id="operationReason" maxlength="500" rows="3" required autofocus></textarea></label>
       <div class="actions"><button id="saveReason">Confirm</button><button type="button" class="secondary" id="cancelReason">Cancel</button></div>
       <p id="reasonError" class="error" role="alert"></p>
     </form>
   </dialog>
-</main>
+  </main>
+</div>
 
 <script src="{{ url_for('static', filename='dashboard.js') }}"></script>
 </body>

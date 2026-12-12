@@ -1,0 +1,45 @@
+:root {
+  color-scheme: dark;
+
+  --ug-canvas: #09090b;
+  --ug-surface: #141416;
+  --ug-raised: #1d1d21;
+  --ug-border: #34343a;
+  --ug-border-strong: #6a6a76;
+  --ug-text: #f5f5f5;
+  --ug-muted: #a1a1aa;
+  --ug-accent: #c8f542;
+  --ug-on-accent: #101204;
+  --ug-success: #4ade80;
+  --ug-warning: #fbbf24;
+  --ug-error: #f87171;
+  --ug-temperature: #fb923c;
+  --ug-humidity: #60a5fa;
+  --ug-focus: var(--ug-accent);
+  --ug-hover: #27272b;
+  --ug-chart-grid: var(--ug-border-strong);
+  --ug-chart-axis: var(--ug-muted);
+
+  --ug-font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ug-font-display: "Arial Narrow", "Liberation Sans Narrow", system-ui, sans-serif;
+  --ug-display-weight: 900;
+  --ug-radius: 6px;
+  --ug-rule: 1px;
+  --ug-focus-width: 2px;
+  --ug-focus-offset: 3px;
+  --ug-touch: 48px;
+
+  --ug-space-1: 4px;
+  --ug-space-2: 8px;
+  --ug-space-3: 12px;
+  --ug-space-4: 16px;
+  --ug-space-5: 24px;
+  --ug-space-6: 32px;
+  --ug-space-7: 48px;
+  --ug-space-8: 64px;
+}
+
+:focus-visible {
+  outline: var(--ug-focus-width) solid var(--ug-focus);
+  outline-offset: var(--ug-focus-offset);
+}

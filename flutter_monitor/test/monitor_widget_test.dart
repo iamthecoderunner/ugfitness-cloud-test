@@ -36,7 +36,7 @@ void main() {
     );
     await tester.pumpWidget(MonitorApp(api: api));
     await tester.pumpAndSettle();
-    expect(find.text('UG Fitness Monitor'), findsOneWidget);
+    expect(find.text('UG Monitor'), findsOneWidget);
     expect(find.text('Estimated occupancy'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Relative humidity'), 160);
     expect(find.text('62.0 %'), findsOneWidget);
@@ -45,8 +45,29 @@ void main() {
     expect(find.byType(TextField), findsNWidgets(2));
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
-    expect(find.text('Enter your staff username and password.'), findsOneWidget);
+    expect(
+      find.text('Enter your staff username and password.'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('member actions have Android touch targets and no debug label', (
+    tester,
+  ) async {
+    final api = MonitorApi(
+      Uri.parse('https://fixture.example'),
+      client: MockClient((_) async => floor()),
+    );
+    await tester.pumpWidget(MonitorApp(api: api));
+    await tester.pumpAndSettle();
+    expect(find.byType(Banner), findsNothing);
+    for (final action in ['Refresh now', 'Staff sign in']) {
+      final target = tester.getSize(find.byTooltip(action));
+      expect(target.width, greaterThanOrEqualTo(48));
+      expect(target.height, greaterThanOrEqualTo(48));
+    }
+    expect(find.text('IoT devices'), findsNothing);
   });
 
   testWidgets(
@@ -141,12 +162,13 @@ void main() {
     await tester.enterText(find.byType(TextField).at(1), 'synthetic password');
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
-    expect(find.text('RFID-01 · ONLINE'), findsOneWidget);
+    expect(find.text('RFID-01'), findsOneWidget);
+    expect(find.text('ONLINE'), findsOneWidget);
     expired = true;
     await tester.tap(find.byTooltip('Refresh now'));
     await tester.pumpAndSettle();
     expect(find.text('Staff session ended. Sign in again.'), findsOneWidget);
-    expect(find.text('RFID-01 · ONLINE'), findsNothing);
+    expect(find.text('RFID-01'), findsNothing);
     expect(find.text('Gym floor'), findsOneWidget);
   });
 }

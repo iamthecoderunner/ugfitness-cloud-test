@@ -10,7 +10,7 @@ from threading import Thread
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from package_release import DEPLOYMENT_FILES, ROOT, package_release
+from package_release import ROOT, deployment_files, package_release
 from tests.web_fixture import web_server
 
 
@@ -26,12 +26,13 @@ def main():
         key = Path(directory) / "loopback.key"
         artifact = Path(directory) / "release.zip"
         extracted = Path(directory) / "release"
+        files = deployment_files(revision)
         package_release(revision, artifact)
         with ZipFile(artifact) as archive:
             contents = {item.filename for item in archive.infolist() if not item.is_dir()}
-            if contents != set(DEPLOYMENT_FILES) | {"release_revision.txt"}:
+            if contents != set(files) | {"release_revision.txt"}:
                 raise ValueError("The packaged release differs from the expected allowlist.")
-            for filename in DEPLOYMENT_FILES:
+            for filename in files:
                 source = subprocess.check_output(["git", "show", f"{revision}:{filename}"], cwd=ROOT)
                 if archive.read(filename) != source:
                     raise ValueError(f"Packaged file differs from committed {filename}.")

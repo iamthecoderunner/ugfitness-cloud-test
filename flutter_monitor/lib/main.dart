@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'monitor_api.dart';
+import 'monitor_theme.dart';
 
 void main() {
   const endpoint = String.fromEnvironment(
@@ -24,12 +25,9 @@ class MonitorApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'UG Fitness Monitor',
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff12443a)),
-      scaffoldBackgroundColor: const Color(0xfff0f4ef),
-      useMaterial3: true,
-    ),
+    title: 'UG Monitor',
+    debugShowCheckedModeBanner: false,
+    theme: MonitorTokens.theme(),
     home: MonitorPage(api: api, refreshInterval: refreshInterval),
   );
 }
@@ -153,22 +151,38 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     final oldData =
         snapshot != null &&
         now.difference(snapshot.receivedAt) >= const Duration(minutes: 1);
-    final colors = Theme.of(context).colorScheme;
-    final String connection;
-    if (snapshot == null) {
-      connection = disconnected
-          ? 'Connection unavailable'
-          : 'Connecting to the gym';
-    } else if (disconnected || oldData) {
-      connection =
-          'Stale data · Last updated ${_ageLabel(now.difference(snapshot.receivedAt))}';
-    } else {
-      connection =
-          'Connected · Updated ${_ageLabel(now.difference(snapshot.receivedAt))}';
-    }
+    final (status, icon, tone) = switch ((disconnected, oldData, snapshot)) {
+      (true, _, _) => ('Disconnected', Icons.cloud_off, MonitorTokens.error),
+      (_, true, _) => ('Stale data', Icons.schedule, MonitorTokens.warning),
+      (_, _, null) => (
+        'Connecting to the gym',
+        Icons.sync,
+        MonitorTokens.secondary,
+      ),
+      _ => ('Connected', Icons.check_circle_outline, MonitorTokens.success),
+    };
+    final updated = switch (snapshot) {
+      null => null,
+      final current =>
+        '${disconnected ? 'Stale data · ' : ''}Updated ${_ageLabel(now.difference(current.receivedAt))}',
+    };
     return Scaffold(
       appBar: AppBar(
-        title: const Text('UG Fitness Monitor'),
+        title: Text.rich(
+          TextSpan(
+            text: 'UG',
+            style: const TextStyle(color: MonitorTokens.accent),
+            children: const [
+              TextSpan(
+                text: ' Monitor',
+                style: TextStyle(color: MonitorTokens.foreground),
+              ),
+            ],
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
         actions: [
           IconButton(
             onPressed: _refreshing ? null : _refresh,
@@ -177,9 +191,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
           ),
           IconButton(
             onPressed: _staff == null ? _signIn : () => _setStaff(null),
-            icon: Icon(
-              _staff == null ? Icons.manage_accounts_outlined : Icons.logout,
-            ),
+            icon: Icon(_staff == null ? Icons.badge_outlined : Icons.logout),
             tooltip: _staff == null ? 'Staff sign in' : 'Staff sign out',
           ),
         ],
@@ -188,68 +200,77 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         child: Column(
           children: [
             if (_refreshing)
-              const LinearProgressIndicator(
+              LinearProgressIndicator(
+                minHeight: 2,
+                value: MediaQuery.disableAnimationsOf(context) ? 1 : null,
                 semanticsLabel: 'Refreshing facility data',
               ),
             Expanded(
-              child: RefreshIndicator(
-                onRefresh: _refresh,
-                child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-                  children: [
-                    Text(
-                      _staff == null ? 'Gym floor' : 'Staff monitoring',
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    if (_staff case final session?)
-                      Text('Signed in as ${session.name}'),
-                    const SizedBox(height: 12),
-                    Semantics(
-                      liveRegion: true,
-                      child: _Notice(
-                        text: connection,
-                        icon: disconnected || oldData
-                            ? Icons.cloud_off_outlined
-                            : Icons.sync,
-                        background: disconnected || oldData
-                            ? colors.errorContainer
-                            : colors.secondaryContainer,
-                        foreground: disconnected || oldData
-                            ? colors.onErrorContainer
-                            : colors.onSecondaryContainer,
-                      ),
-                    ),
-                    if (_failure case final message?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          message,
-                          style: TextStyle(color: colors.error),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: MonitorTokens.maxContentWidth,
+                  ),
+                  child: RefreshIndicator(
+                    onRefresh: _refresh,
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+                      children: [
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            _staff == null ? 'Gym floor' : 'Staff monitoring',
+                            style: Theme.of(context).textTheme.headlineMedium,
+                          ),
                         ),
-                      ),
-                    if (_staffNotice case final notice?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          notice,
-                          style: TextStyle(color: colors.error),
+                        if (_staff case final session?)
+                          Text(
+                            'Signed in as ${session.name}',
+                            style: MonitorTokens.label,
+                          ),
+                        const SizedBox(height: MonitorTokens.inset),
+                        Semantics(
+                          liveRegion: true,
+                          child: _StatusLine(
+                            status: status,
+                            icon: icon,
+                            tone: tone,
+                            detail: _failure ?? updated,
+                            timestamp: _failure == null ? null : updated,
+                          ),
                         ),
-                      ),
-                    const SizedBox(height: 12),
-                    _Metrics(snapshot: snapshot, now: now),
-                    if (_staff != null && snapshot != null) ...[
-                      const SizedBox(height: 16),
-                      Text(
-                        'IoT devices',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      if (snapshot.devices.isEmpty)
-                        const Text('No devices reported.'),
-                      for (final device in snapshot.devices)
-                        _DeviceTile(device: device),
-                    ],
-                  ],
+                        if (_staffNotice case final notice?) ...[
+                          const SizedBox(height: MonitorTokens.gap),
+                          Semantics(
+                            liveRegion: true,
+                            child: _StatusLine(
+                              status: notice,
+                              icon: Icons.info_outline,
+                              tone: MonitorTokens.warning,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: MonitorTokens.sectionGap),
+                        _OccupancyPanel(snapshot: snapshot),
+                        const SizedBox(height: MonitorTokens.sectionGap),
+                        _EnvironmentReadings(snapshot: snapshot, now: now),
+                        if (_staff != null && snapshot != null) ...[
+                          const SizedBox(height: MonitorTokens.sectionGap),
+                          const _SectionHeading('IoT devices'),
+                          if (snapshot.devices.isEmpty)
+                            const Text(
+                              'No devices reported.',
+                              style: MonitorTokens.label,
+                            ),
+                          for (final device in snapshot.devices) ...[
+                            _DeviceTile(device: device),
+                            const SizedBox(height: MonitorTokens.gap),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -267,155 +288,246 @@ String _ageLabel(Duration age) {
   return '${age.inDays} d ago';
 }
 
-class _Metrics extends StatelessWidget {
-  const _Metrics({required this.snapshot, required this.now});
+class _SectionHeading extends StatelessWidget {
+  const _SectionHeading(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: MonitorTokens.gap),
+    child: Semantics(
+      header: true,
+      child: Text(label, style: Theme.of(context).textTheme.titleLarge),
+    ),
+  );
+}
+
+class _OccupancyPanel extends StatelessWidget {
+  const _OccupancyPanel({required this.snapshot});
+
+  final FacilitySnapshot? snapshot;
+
+  @override
+  Widget build(BuildContext context) {
+    final crowd = snapshot?.crowd.toLowerCase();
+    final (level, tone) = switch (crowd) {
+      'low' => ('Low', MonitorTokens.success),
+      'moderate' => ('Moderate', MonitorTokens.warning),
+      'high' => ('High', MonitorTokens.error),
+      _ => ('Unavailable', MonitorTokens.secondary),
+    };
+    return Container(
+      decoration: BoxDecoration(
+        color: MonitorTokens.elevated,
+        borderRadius: MonitorTokens.radius,
+        border: Border.all(color: MonitorTokens.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(color: MonitorTokens.accent, height: 3),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Estimated occupancy', style: MonitorTokens.label),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    snapshot?.people.toString() ?? '—',
+                    semanticsLabel: snapshot == null
+                        ? 'No count available'
+                        : null,
+                    style: MonitorTokens.occupancy,
+                  ),
+                ),
+                const Text(
+                  'People currently checked in',
+                  style: MonitorTokens.label,
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+            decoration: const BoxDecoration(
+              color: MonitorTokens.surface,
+              border: Border(top: BorderSide(color: MonitorTokens.border)),
+            ),
+            child: Wrap(
+              spacing: MonitorTokens.inset,
+              runSpacing: MonitorTokens.gap,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('Crowd advisory', style: MonitorTokens.label),
+                Text(level, style: MonitorTokens.label.copyWith(color: tone)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EnvironmentReadings extends StatelessWidget {
+  const _EnvironmentReadings({required this.snapshot, required this.now});
 
   final FacilitySnapshot? snapshot;
   final DateTime now;
 
   @override
   Widget build(BuildContext context) {
-    final sampleAge = snapshot?.ageAt(now);
-    final sampleText = sampleAge == null
-        ? (snapshot?.celsius == null && snapshot?.humidity == null
+    final age = snapshot?.ageAt(now);
+    final stale = snapshot?.hasStaleSample(now) ?? false;
+    final sample = age == null
+        ? (snapshot == null
+              ? 'Waiting for sensor readings'
+              : snapshot?.celsius == null && snapshot?.humidity == null
               ? 'No sensor reading yet'
               : 'Sample age unavailable')
-        : '${snapshot!.hasStaleSample(now) ? 'Stale sample' : 'Sample'} · ${_ageLabel(sampleAge)}';
+        : "${stale ? 'Stale sample' : 'Sample'} · ${_ageLabel(age)}";
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Metric(
-          title: 'Estimated occupancy',
-          value: snapshot?.people.toString() ?? '—',
-          detail: 'People currently checked in',
-          primary: true,
-        ),
-        _Metric(
-          title: 'Crowd advisory',
-          value: snapshot?.crowd ?? '—',
-          detail: 'Operational crowd level',
-        ),
+        const _SectionHeading('Environment'),
         LayoutBuilder(
           builder: (context, constraints) {
             final columns =
-                constraints.maxWidth >= 320 &&
-                MediaQuery.textScalerOf(context).scale(16) <= 23;
+                constraints.maxWidth >= MonitorTokens.pairedMetricsMinWidth &&
+                MediaQuery.textScalerOf(context).scale(16) <= 22;
             final width = columns
-                ? (constraints.maxWidth - 8) / 2
+                ? (constraints.maxWidth - MonitorTokens.gap) / 2
                 : constraints.maxWidth;
             return Wrap(
-              spacing: 8,
+              spacing: MonitorTokens.gap,
+              runSpacing: MonitorTokens.gap,
               children: [
                 SizedBox(
                   width: width,
-                  child: _Metric(
-                    title: 'Temperature',
-                    value: _reading(snapshot?.celsius, '°C'),
+                  child: _ReadingTile(
+                    label: 'Temperature',
+                    value: snapshot?.celsius,
+                    unit: '°C',
+                    unavailableLabel: 'Temperature unavailable',
+                    tone: MonitorTokens.temperature,
                   ),
                 ),
                 SizedBox(
                   width: width,
-                  child: _Metric(
-                    title: 'Relative humidity',
-                    value: _reading(snapshot?.humidity, '%'),
+                  child: _ReadingTile(
+                    label: 'Relative humidity',
+                    value: snapshot?.humidity,
+                    unit: '%',
+                    unavailableLabel: 'Humidity unavailable',
+                    tone: MonitorTokens.humidity,
                   ),
                 ),
               ],
             );
           },
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-          child: Text(
-            sampleText,
-            style: Theme.of(context).textTheme.bodyMedium,
+        const SizedBox(height: MonitorTokens.gap),
+        Text(
+          sample,
+          style: MonitorTokens.label.copyWith(
+            color: stale ? MonitorTokens.warning : MonitorTokens.secondary,
           ),
         ),
       ],
     );
   }
-
-  String _reading(double? value, String unit) =>
-      value == null ? '—' : '${value.toStringAsFixed(1)} $unit';
 }
 
-class _Metric extends StatelessWidget {
-  const _Metric({
-    required this.title,
+class _ReadingTile extends StatelessWidget {
+  const _ReadingTile({
+    required this.label,
     required this.value,
-    this.detail,
-    this.primary = false,
+    required this.unit,
+    required this.unavailableLabel,
+    required this.tone,
   });
 
-  final String title;
-  final String value;
-  final String? detail;
-  final bool primary;
+  final String label;
+  final double? value;
+  final String unit;
+  final String unavailableLabel;
+  final Color tone;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = primary
-        ? theme.colorScheme.primary
-        : theme.colorScheme.surface;
-    final text = primary
-        ? theme.colorScheme.onPrimary
-        : theme.colorScheme.onSurface;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      color: color,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: theme.textTheme.titleSmall?.copyWith(color: text),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              style: theme.textTheme.headlineMedium?.copyWith(
-                color: text,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            if (detail case final info?)
-              Text(info, style: TextStyle(color: text)),
-          ],
+  Widget build(BuildContext context) => _Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: MonitorTokens.label),
+        const SizedBox(height: MonitorTokens.gap),
+        Text(
+          value == null ? '—' : '${value!.toStringAsFixed(1)} $unit',
+          semanticsLabel: value == null ? unavailableLabel : null,
+          style: MonitorTokens.reading.copyWith(color: tone),
         ),
-      ),
-    );
-  }
+      ],
+    ),
+  );
 }
 
-class _Notice extends StatelessWidget {
-  const _Notice({
-    required this.text,
-    required this.icon,
-    required this.background,
-    required this.foreground,
-  });
+class _Panel extends StatelessWidget {
+  const _Panel({required this.child});
 
-  final String text;
-  final IconData icon;
-  final Color background;
-  final Color foreground;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(12),
+  Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: background,
-      borderRadius: BorderRadius.circular(12),
+      color: MonitorTokens.surface,
+      borderRadius: MonitorTokens.radius,
+      border: Border.all(color: MonitorTokens.border),
     ),
+    child: Padding(
+      padding: const EdgeInsets.all(MonitorTokens.inset),
+      child: child,
+    ),
+  );
+}
+
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({
+    required this.status,
+    required this.icon,
+    required this.tone,
+    this.detail,
+    this.timestamp,
+  });
+
+  final String status;
+  final IconData icon;
+  final Color tone;
+  final String? detail;
+  final String? timestamp;
+
+  @override
+  Widget build(BuildContext context) => _Panel(
     child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, color: foreground),
-        const SizedBox(width: 10),
+        Icon(icon, size: 19, color: tone),
+        const SizedBox(width: MonitorTokens.gap),
         Expanded(
-          child: Text(text, style: TextStyle(color: foreground)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(status, style: MonitorTokens.label.copyWith(color: tone)),
+              if (detail case final message?)
+                Text(message, style: MonitorTokens.label),
+              if (timestamp case final time?)
+                Text(time, style: MonitorTokens.label),
+            ],
+          ),
         ),
       ],
     ),
@@ -434,20 +546,38 @@ class _DeviceTile extends StatelessWidget {
     final time = seen == null
         ? 'No heartbeat received'
         : 'Last seen ${localizations.formatShortDate(seen)} ${TimeOfDay.fromDateTime(seen).format(context)}';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${device.code} · ${device.status}',
-              style: Theme.of(context).textTheme.titleMedium,
+    final tone = switch (device.status.toUpperCase()) {
+      'ONLINE' => MonitorTokens.success,
+      'STALE' => MonitorTokens.warning,
+      'OFFLINE' => MonitorTokens.error,
+      _ => MonitorTokens.secondary,
+    };
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: MonitorTokens.inset,
+              runSpacing: MonitorTokens.gap,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  device.code,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                Text(
+                  device.status,
+                  style: MonitorTokens.label.copyWith(color: tone),
+                ),
+              ],
             ),
-            if (device.location.isNotEmpty) Text(device.location),
-            Text(time),
-          ],
-        ),
+          ),
+          if (device.location.isNotEmpty) Text(device.location),
+          Text(time, style: MonitorTokens.label),
+        ],
       ),
     );
   }
@@ -504,6 +634,7 @@ class _StaffSignInState extends State<_StaffSignIn> {
               textInputAction: TextInputAction.next,
               decoration: const InputDecoration(labelText: 'Username'),
             ),
+            const SizedBox(height: MonitorTokens.inset),
             TextField(
               controller: _password,
               obscureText: true,
@@ -528,6 +659,7 @@ class _StaffSignInState extends State<_StaffSignIn> {
         ),
       ),
     ),
+    actionsOverflowButtonSpacing: MonitorTokens.gap,
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),

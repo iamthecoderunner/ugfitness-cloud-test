@@ -1,5 +1,12 @@
 # UG Fitness development checkpoint
 
+## Patch 04 product identity review
+
+- `design/ugfitness-product-identity` starts from verified `main` at `6a76bc758f792a66716bb169f9876b05bdd88ff4`. Its starting tree matches the deployed release `3343ac275e4261a7c14548ea0715973ae3d5355d`. The owner reports 24 passed production smoke checks and one intentionally skipped heartbeat check at that deployed release.
+- Three rendered design directions informed the Industrial Performance direction. UG Control, UG Live and UG Monitor share the proposed near-black and lime identity. Browser history uses recorded interval averages with visible gaps and a table alternative. The advisory uses the current management-configured bands for estimated occupancy.
+- Deployment packaging includes the two new stylesheets and continues to build the prior revision. Patch 03 firmware remains available separately at `22c7d68292ea001b1f6253a8a218c6e867c44344`. The owner reports authenticated transmissions from both updated devices and ongoing physical acceptance.
+- See the design evaluation, actual verification and owner acceptance gates. [Design and tokens](docs/patch04-design.md) · [Verification and limitations](docs/patch04-verification.md) · [Owner checklist](docs/patch04-owner-review.md)
+
 ## Final consolidated release checkpoint
 
 - `development/defense-readiness` fast-forwarded from `09ef8eb65b73039ba5b8baf508bd97b7bff3d4c9` to the reviewed QA checkpoint `499c5dc32ad9575ab50eb3dbfc54b8d69db28b0a`. The follow-up documentation commit contains the consolidated owner procedure. Use `git rev-parse HEAD` on the development branch and match the full SHA in Draft PR #1.
