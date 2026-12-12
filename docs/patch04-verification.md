@@ -6,13 +6,21 @@ The starting `main` tree at `6a76bc7` matched deployed source `3343ac2`. The red
 
 - All 54 Python tests passed. The suite covers authentication, authorization, CSRF, membership rules, concurrent RFID transactions, walk-ins, alerts, deployment packaging and other backend regressions.
 - All seven Chromium scenarios passed. Coverage includes session expiry, network recovery, keyboard focus between polling renders, management thresholds, membership and walk-in operations, public privacy, chart gaps and the table alternative. Both JavaScript entry points passed syntax checks.
-- The original release still packages from its exact historical commit. The reviewed deployment archive includes the shared design tokens and analytics stylesheet in its explicit allowlist.
+- All 26 loopback HTTPS smoke checks passed for the exact packaged candidate. The reviewed deployment archive includes the shared design tokens and analytics stylesheet in its explicit allowlist. The original release still packages from its exact historical commit.
 
 ## Presentation and accessibility
 
-Compare the synthetic browser and Flutter captures in `review.html` in the visual review ZIP. Browser evidence includes sign-in, the facility overview, member and walk-in workflows, history, devices, alerts, public TV and narrow layouts, loading, empty, stale and disconnected states. Android render evidence includes member, staff, sign-in, loading, empty and disconnected states.
+Compare the synthetic browser and Flutter captures in `review.html` in the visual review ZIP. The browser captures include 18 baseline and 21 candidate images. They cover sign-in, the facility overview, member and walk-in workflows, history, devices, alerts, public TV and narrow layouts, loading, empty, stale and disconnected states. The Flutter captures include three baseline and seven candidate images covering member, staff, sign-in, loading, empty, stale and disconnected states.
 
-Focus, feedback, field labels, chart units, data gaps, breakpoints and visual contrast were reviewed in the rendered interfaces as well as the source. The reported contrast ratios apply to the measured token combinations. [Design evaluation and contrast results](patch04-design.md)
+Chromium reported zero JavaScript page errors in the render run. Axe-core detected zero rule violations across six sampled A/AA browser views. The 320 CSS px staff overview fits at 200% text after correcting a wordmark overflow. The floor display fits 1920 × 1080 and 1280 × 720. Focus survived a polling replacement and returned to the trigger after closing the confirmation dialog. Canvas chart labels, gaps, and selected foreground and surface contrasts were inspected separately. [Design evaluation and contrast results](patch04-design.md)
+
+## Flutter verification
+
+Flutter 3.38.6 analysis reported zero issues, and all 11 tests passed. The suite exercises token and privacy boundaries, expiry and recovery, responsive layout at 320 dp with 1.6× text, and 48 dp actions.
+
+The `ug-monitor-patch04-arm64-debug.apk` review build uses source at `1179e6ac5f3d57fdaed9e8f5ed5730fb96e1c621`. Android Debug v2 verification passed for package `ph.ugfitness.monitor`, label `UG Monitor`, version `1.0.0` (2001), ARM64, minimum SDK 24 and target SDK 36. Manifest inspection confirmed Internet access and the existing signature-protected receiver permission, with cleartext and backup disabled. Archive integrity and the scan of 138 entries for private configuration and credential markers passed.
+
+APK SHA-256 `60aaf1b53213618e851874676522be33a2252cdeaaabd6a4aa028349a8382b2f`.
 
 ## Acceptance boundaries
 

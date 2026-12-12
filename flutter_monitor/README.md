@@ -14,12 +14,16 @@ flutter pub get
 flutter analyze
 flutter test
 flutter build bundle --debug
-flutter build apk --debug --target-platform android-arm64
+flutter build apk --debug --target-platform android-arm64 --split-per-abi
 ```
 
-Run the commands inside `flutter_monitor`. The ARM64 debug APK output is `build/app/outputs/flutter-apk/app-debug.apk` with package ID `ph.ugfitness.monitor`. UG Monitor hides the debug banner in the presentation UI. The APK still has Android Debug signing and requires a supported ARM64 device for owner review. Release distribution requires separate production signing and approval.
+Run the commands inside `flutter_monitor`. The ARM64 debug APK output is `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk` with package ID `ph.ugfitness.monitor`. UG Monitor hides the debug banner in the presentation UI. The APK has Android Debug signing and requires a supported ARM64 device for owner review. Release distribution requires separate production signing and approval.
 
 The default HTTPS target is the existing Azure application. For authorized isolated testing pass `--dart-define=UG_API_URL=https://YOUR_TEST_HOST` to `flutter run` or `flutter build`. Use a certificate trusted by the Android device. The member screen handles the earlier floor response while the candidate supplies a remote response without entrance feedback and with precise sample age.
+
+## Patch 04 verification
+
+Flutter analysis completed with no issues and all 11 API and widget tests passed. The tests cover aggregate member privacy, staff access and expiry, network recovery, foreground refresh, large type on a 320 dp screen, and 48 dp touch targets. The before-and-after screenshots were rendered with Flutter at 390 × 915 dp with synthetic responses. Device installation and TalkBack checks are owner acceptance steps. [Development status](../DEVELOPMENT_STATUS.md)
 
 ## Previous debug build
 
@@ -28,7 +32,7 @@ Flutter analysis, nine API and widget tests and Dart debug bundle compilation pa
 ## Verify the APK
 
 ```sh
-apk=build/app/outputs/flutter-apk/app-debug.apk
+apk=build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk
 android_tools="$ANDROID_HOME/build-tools/36.0.0"
 "$android_tools/apksigner" verify --verbose --print-certs "$apk"
 "$android_tools/aapt" dump badging "$apk"
