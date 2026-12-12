@@ -1,4 +1,6 @@
-# Deployment decision
+# Historical predeployment audit
+
+Use the current guarded procedure for the reviewed candidate. The findings below describe the earlier `02406e7` baseline and its separate Windows rehearsal. [Current QA findings](docs/final-qa.md) · [Release rehearsal](docs/release-rehearsal.md)
 
 Hold the production push. The Windows rehearsal uses a separate SQLite database. No Azure credentials, production changes or acceptance results are bundled.
 

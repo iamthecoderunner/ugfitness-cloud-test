@@ -1,159 +1,250 @@
-"""Run in Azure Bash Cloud Shell from the release checkout."""
+"""Run from the reviewed checkout in an authorized operator's private terminal."""
+
+import argparse
+from datetime import datetime, timezone
 import getpass
 import json
 import os
 from pathlib import Path
 import re
-import secrets
 import subprocess
 import sys
-import tempfile
 import time
-from datetime import datetime, timezone
+from uuid import uuid4
+import warnings
 
 import psycopg
-from werkzeug.security import check_password_hash, generate_password_hash
 
+from recover_admin import RecoveryError, find_admin
+from release_schema import ReleaseError, apply_migration, check_database
+from smoke_test import run_smoke
+
+ROOT = Path(__file__).resolve().parent
 GROUP = "UGFitness-Capstone"
 APP = "ugfitness-capstone-api"
 SERVER = "ugfitness-capstone-db"
+APP_HOST = "ugfitness-capstone-api-bmghfufsejfbcvfc.japaneast-01.azurewebsites.net"
+DB_HOST = "ugfitness-capstone-db.postgres.database.azure.com"
+DATABASE = "postgres"
 REPO = "iamthecoderunner/ugfitness-cloud-test"
+REMOTE = "https://github.com/" + REPO + ".git"
+BRANCH = "development/defense-readiness"
 WORKFLOW = "main_ugfitness-capstone-api.yml"
-BASE = "02406e7"
+WORKFLOW_NAME = "Build and deploy Python app to Azure Web App - ugfitness-capstone-api"
+BASELINE = "01b41110b637d0facaaf3a18ab91cb330e4cc4e8"
+ROLLBACK_RUN = 48658244778
 
 
-def run(*cmd):
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode:
-        raise SystemExit("Command failed: " + " ".join(cmd[:3]) + ". Check your sign-in, permissions or network, then retry.")
-    return result.stdout.strip()
+def run(*args, timeout=60):
+    try:
+        return subprocess.run(
+            args, cwd=ROOT, capture_output=True, text=True, check=True, timeout=timeout,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        raise ReleaseError(f"{' '.join(args[:3])} failed. Check authorized access and the command status.") from None
 
 
-def azure(*args):
-    return json.loads(run("az", *args, "--only-show-errors", "-o", "json"))
+def json_output(*args):
+    try:
+        return json.loads(run(*args))
+    except ValueError:
+        raise ReleaseError(f"{' '.join(args[:3])} returned unexpected metadata.") from None
 
 
-def check_schema(db):
-    ddl = Path("init_schema.py").read_text()
-    cur = db.cursor()
-    cur.execute("SET TRANSACTION READ ONLY")
-    cur.execute("SELECT current_database(), current_schema()")
-    if cur.fetchone() != ("postgres", "public"):
-        raise SystemExit("Unexpected PostgreSQL database or search path.")
-    for table, body in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\s*\);", ddl, re.S):
-        columns = re.findall(r"^\s*(\w+) (BIGSERIAL|BIGINT|VARCHAR\(\d+\)|TEXT|DATE\b|BOOLEAN|TIMESTAMPTZ|NUMERIC\(\d+,\d+\))", body, re.M)
-        cur.execute("""SELECT a.attname,format_type(a.atttypid,a.atttypmod)
-                       FROM pg_attribute a WHERE a.attrelid=to_regclass(%s) AND a.attnum>0 AND NOT a.attisdropped""",("public."+table,))
-        actual = dict(cur.fetchall())
-        for name, kind in columns:
-            expected = kind.lower().replace("bigserial","bigint").replace("varchar","character varying").replace("timestamptz","timestamp with time zone")
-            if actual.get(name) != expected:
-                raise SystemExit("Schema mismatch: "+table+"."+name)
-        cur.execute("""SELECT a.attname, format_type(a.atttypid,a.atttypmod) FROM pg_attribute a
-            WHERE a.attrelid=to_regclass(%s) AND a.attnum>0 AND NOT a.attisdropped""",("public."+table,))
-        actual=dict(cur.fetchall())
-        for column,declared in columns:
-            expected=declared.lower().replace("bigserial","bigint").replace("varchar","character varying").replace("timestamptz","timestamp with time zone")
-            if actual.get(column)!=expected:
-                raise SystemExit("Schema mismatch: "+table+"."+column)
-    for kind in ("member","walkin"):
-        cur.execute("""SELECT i.indisunique,i.indisvalid,pg_get_indexdef(i.indexrelid,1,true),
-                      pg_get_expr(i.indpred,i.indrelid) FROM pg_index i
-                      WHERE i.indexrelid=to_regclass(%s) AND i.indrelid='public.visits'::regclass""",("public.uq_open_visit_"+kind,))
-        row=cur.fetchone()
-        if not row or row[:3] != (True,True,kind+"_id") or "OPEN" not in (row[3] or "") or kind+"_id IS NOT NULL" not in row[3]:
-            raise SystemExit("Visit uniqueness check failed: "+kind)
-    cur.execute("SELECT node_code,node_type FROM iot_nodes WHERE enabled")
-    if not {("RFID-01","RFID"),("COMFORT-01","COMFORT")} <= set(cur.fetchall()):
-        raise SystemExit("Expected enabled nodes missing.")
-    cur.execute("SELECT key,value FROM system_settings WHERE key IN ('crowd_low_max','crowd_moderate_max')")
-    bands=dict(cur.fetchall())
-    if not 0 <= int(bands["crowd_low_max"]) < int(bands["crowd_moderate_max"]):
-        raise SystemExit("Invalid crowd thresholds.")
+def verify_candidate(commit):
+    if run("git", "rev-parse", "HEAD") != commit or run("git", "status", "--porcelain", "--untracked-files=no"):
+        raise ReleaseError("Check out the exact reviewed commit with a clean tracked working tree.")
+    run("git", "merge-base", "--is-ancestor", BASELINE, commit)
+    remote_ref = run("git", "ls-remote", REMOTE, "refs/heads/" + BRANCH).split()
+    if not remote_ref or remote_ref[0] != commit:
+        raise ReleaseError("The selected commit differs from the published development branch.")
+
+
+def verify_app():
+    app = json_output(
+        "az", "webapp", "show", "-g", GROUP, "-n", APP, "--only-show-errors", "-o", "json",
+        "--query", "{host:defaultHostName,https:httpsOnly,state:state}",
+    )
+    if app != {"host": APP_HOST, "https": True, "state": "Running"}:
+        raise ReleaseError("The Azure app hostname, HTTPS policy, or running state differs from the release target.")
+
+
+def verify_restore_window():
+    server = json_output(
+        "az", "postgres", "flexible-server", "show", "-g", GROUP, "-n", SERVER,
+        "--only-show-errors", "-o", "json",
+        "--query", "{host:fullyQualifiedDomainName,state:state,earliest:backup.earliestRestoreDate,days:backup.backupRetentionDays}",
+    )
+    if server.get("host") != DB_HOST or server.get("state") != "Ready":
+        raise ReleaseError("The Azure PostgreSQL server identity or ready state differs from the release target.")
+    try:
+        earliest = datetime.fromisoformat(server["earliest"].replace("Z", "+00:00"))
+        if earliest.utcoffset() is None or earliest >= datetime.now(timezone.utc) or int(server["days"]) < 1:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ReleaseError("Azure did not confirm a PostgreSQL point-in-time restore window.") from None
+    print(f"Azure PostgreSQL restore window starts at {earliest.isoformat()} with {server['days']} retention days.")
+
+
+def verify_rollback(run_id):
+    record = json_output(
+        "gh", "run", "view", str(run_id), "--repo", REPO,
+        "--json", "conclusion,headBranch,headSha,workflowName",
+    )
+    if (
+        record.get("conclusion") != "success"
+        or record.get("headBranch") != "main"
+        or record.get("workflowName") != WORKFLOW_NAME
+        or not re.fullmatch(r"[0-9a-f]{40}", record.get("headSha") or "")
+        or (run_id == ROLLBACK_RUN and record["headSha"] != BASELINE)
+    ):
+        raise ReleaseError("The rollback run does not identify a verified successful main deployment.")
+    print(f"Rollback workflow run {run_id} at {record['headSha']}.")
+
+
+def database_connection(*, read_only):
+    user = os.environ.get("PGUSER")
+    if not user or os.environ.get("PGHOSTADDR") or os.environ.get("PGSERVICE"):
+        raise ReleaseError("Set PGUSER for the intended operator and clear PGHOSTADDR and PGSERVICE.")
+    options = "-c search_path=public"
+    if read_only:
+        options += " -c default_transaction_read_only=on"
+    return psycopg.connect(
+        host=DB_HOST, dbname=DATABASE, port=5432, user=user,
+        sslmode="verify-full", sslrootcert=os.environ.get("PGSSLROOTCERT", "system"),
+        connect_timeout=8, application_name="ugfitness-release", options=options, autocommit=True,
+    )
+
+
+def read_database(*, admin=None, list_admins=False, require_migration=False):
+    with database_connection(read_only=True) as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '30s'")
+        report = check_database(conn, DATABASE, require_migration=require_migration)
+        if admin:
+            account_id, _ = find_admin(conn, admin)
+            print(f"Exact active administrator ID {account_id} confirmed.")
+        if list_admins:
+            for account_id, username in conn.execute(
+                "SELECT id, username FROM users WHERE role='ADMIN' AND active ORDER BY id"
+            ):
+                print(f"Active administrator ID {account_id}, username {username!r}")
+    print(
+        f"PostgreSQL {report.version // 10000}.{report.version % 10000}, "
+        f"{report.active_admins} active administrator(s), {report.inverted_memberships} inverted membership window(s), "
+        f"{report.unrecognized_active_uids} unrecognized active or available UID(s)."
+    )
+    if report.unapplied_indexes:
+        print(f"Pending additive indexes: {', '.join(report.unapplied_indexes)}.")
+    return report
+
+
+def preflight(args):
+    verify_candidate(args.commit)
+    verify_app()
+    verify_restore_window()
+    verify_rollback(args.rollback_run)
+    report = read_database(admin=args.admin, list_admins=args.list_admins,
+                           require_migration=args.action == "deploy")
+    print(f"Read-only preflight passed for {args.commit}.")
+    return report
+
+
+def verify_main_tree(commit):
+    reviewed_tree = run("git", "rev-parse", commit + "^{tree}")
+    main_tree = run("gh", "api", f"repos/{REPO}/commits/main", "--jq", ".commit.tree.sha")
+    if reviewed_tree != main_tree:
+        raise ReleaseError("The reviewed candidate tree is not the tree on main. Obtain merge approval first.")
+
+
+def confirm(phrase):
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        raise ReleaseError("Run production actions interactively from a private terminal.")
+    if input(f"Type {phrase!r} to authorize this production action: ") != phrase:
+        raise ReleaseError("Authorization did not match.")
+
+
+def migrate(commit):
+    confirm(f"MIGRATE {DB_HOST}/{DATABASE} {commit}")
+    verify_restore_window()
+    with database_connection(read_only=False) as conn:
+        apply_migration(conn, DATABASE)
+    print("Additive indexes verified.")
+
+
+def watch_deployment(commit):
+    request_id = uuid4().hex
+    title = f"UG Fitness {commit} {request_id}"
+    print(f"Deployment request {title}. Check Actions for this title before retrying.", flush=True)
+    run("gh", "workflow", "run", WORKFLOW, "--repo", REPO, "--ref", "main",
+        "-f", f"candidate_sha={commit}", "-f", f"request_id={request_id}")
+    print("GitHub accepted the dispatch request.", flush=True)
+    for _ in range(30):
+        runs = json_output(
+            "gh", "run", "list", "--repo", REPO, "--workflow", WORKFLOW, "--branch", "main",
+            "--event", "workflow_dispatch", "--limit", "30", "--json", "databaseId,displayTitle",
+        )
+        matches = [entry["databaseId"] for entry in runs if entry.get("displayTitle") == title]
+        if len(matches) == 1:
+            run_id = str(matches[0])
+            print(f"Watching https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
+            run("gh", "run", "watch", run_id, "--repo", REPO, "--exit-status", timeout=1800)
+            return
+        if len(matches) > 1:
+            raise ReleaseError("More than one workflow matched the request ID. Verify Actions before retrying.")
+        time.sleep(3)
+    raise ReleaseError("The dispatched run has not appeared. Check Actions using the printed request ID.")
+
+
+def smoke(commit, username):
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        raise ReleaseError("Run authenticated smoke checks from a private terminal.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("Staff smoke password: ")
+    if not run_smoke("https://" + APP_HOST, username, password, revision=commit):
+        raise ReleaseError("Production smoke checks failed. Review the observed release before taking further action.")
 
 
 def main():
-    commit=run("git","rev-parse","HEAD")
-    base=run("git","rev-parse",BASE)
-    run("gh","auth","setup-git")
-    remote="https://github.com/"+REPO+".git"
-    tip=run("git","ls-remote",remote,"refs/heads/main").split()[0]
-    if tip not in (base,commit):
-        raise SystemExit("Remote main diverged. Reconcile before deploying.")
-    if tip==base:
-        history=json.loads(run("gh","run","list","-R",REPO,"--workflow",WORKFLOW,"--branch","main","--status","success","--limit","1","--json","headSha"))
-        if not history or history[0]["headSha"]!=base:
-            raise SystemExit("Cannot establish the previous successful workflow checkpoint. Verify deployment history.")
-    backup=azure("postgres","flexible-server","show","-g",GROUP,"-n",SERVER).get("backup") or {}
-    earliest=backup.get("earliestRestoreDate")
-    if not earliest or datetime.fromisoformat(earliest.replace("Z","+00:00")) >= datetime.now(timezone.utc):
-        raise SystemExit("No earlier PostgreSQL restore point verified.")
-    app=azure("webapp","show","-g",GROUP,"-n",APP)
-    host=app["defaultHostName"]
-    if not host.startswith(APP) or not host.endswith(".azurewebsites.net"):
-        raise SystemExit("Unexpected Azure hostname.")
-    settings={r["name"]:r["value"] for r in azure("webapp","config","appsettings","list","-g",GROUP,"-n",APP)}
-    if settings.get("DBHOST") != SERVER+".postgres.database.azure.com" or settings.get("DBNAME","postgres")!="postgres" or not settings.get("DEVICE_API_KEY"):
-        raise SystemExit("Existing database target or IoT configuration differs.")
-    conn=dict(host=settings["DBHOST"],dbname="postgres",user=settings["DBUSER"],password=settings["DBPASSWORD"],sslmode="verify-full",sslrootcert="/etc/ssl/certs/ca-certificates.crt",connect_timeout=10)
-    with psycopg.connect(**conn) as db:
-        check_schema(db)
-    print("Live catalog, enabled IoT nodes and PostgreSQL restore window verified.",flush=True)
-    run("git","push",remote,base+":refs/heads/rollback/azure-02406e7")
-    username=input("Defense administrator username: ").strip()
-    password=getpass.getpass("Administrator password (existing or new): ")
-    if not username or len(password)<10:
-        raise SystemExit("Supply an administrator name and at least 10 password characters.")
-    with psycopg.connect(**conn) as db:
-        row=db.execute("SELECT role,active,password_hash FROM users WHERE username=%s",(username,)).fetchone()
-        if row:
-            if row[:2]!=("ADMIN",True) or not check_password_hash(row[2],password):
-                raise SystemExit("Existing account could not be verified as an active administrator.")
-        else:
-            if db.execute("SELECT EXISTS(SELECT 1 FROM users WHERE role='ADMIN' AND active)").fetchone()[0]:
-                raise SystemExit("An active administrator exists. Retry with that account.")
-            if password!=getpass.getpass("Confirm first administrator password: "):
-                raise SystemExit("Passwords differ.")
-            db.execute("INSERT INTO users(username,full_name,password_hash,role,active) VALUES(%s,%s,%s,'ADMIN',true)",(username,"Defense administrator",generate_password_hash(password)))
-    changes={k:v for k,v in {"SESSION_COOKIE_SECURE":"1","SCM_DO_BUILD_DURING_DEPLOYMENT":"true"}.items() if settings.get(k)!=v}
-    if settings.get("SSLMODE","require") not in ("require","verify-ca","verify-full"):
-        changes["SSLMODE"]="require"
-    signing=settings.get("APP_SECRET_KEY","").strip()
-    if len(signing)<32 or signing.lower().startswith(("replace","change","your")):
-        changes["APP_SECRET_KEY"]=secrets.token_urlsafe(48)
-    if changes:
-        with tempfile.NamedTemporaryFile(mode="w") as f:
-            json.dump(changes,f);f.flush()
-            run("az","webapp","config","appsettings","set","-g",GROUP,"-n",APP,"--settings","@"+f.name,"-o","none")
-    if not app["httpsOnly"]:
-        run("az","webapp","update","-g",GROUP,"-n",APP,"--https-only","true","-o","none")
-    if tip!=commit:
-        run("git","push",remote,commit+":refs/heads/main")
-    for _ in range(30):
-        runs=json.loads(run("gh","run","list","-R",REPO,"--workflow",WORKFLOW,"--commit",commit,"--limit","1","--json","databaseId"))
-        if runs: break
-        time.sleep(3)
-    else: raise SystemExit("Check GitHub Actions for the release commit.")
-    subprocess.run(["gh","run","watch",str(runs[0]["databaseId"]),"-R",REPO,"--exit-status"],check=True)
-    env=dict(os.environ,BASE_URL="https://"+host,SMOKE_USERNAME=username,SMOKE_PASSWORD=password)
-    env.pop("DEVICE_API_KEY",None);env.pop("SMOKE_NODE_CODE",None)
-    subprocess.run([sys.executable,"smoke_test.py"],env=env,check=True)
-    import urllib.request
-    import urllib.error
-    for route in ("rfid-scan","comfort-reading","node-heartbeat"):
-        req=urllib.request.Request("https://"+host+"/api/"+route,data=b"{}",headers={"Content-Type":"application/json","X-Device-Key":settings["DEVICE_API_KEY"]})
-        try:
-            urllib.request.urlopen(req,timeout=20).close()
-        except urllib.error.HTTPError as err:
-            if err.code==400:
-                print("PASS authenticated device route (empty body safely rejected):",route)
-                continue
-        raise SystemExit("Device contract failed on "+route)
-    print("Production smoke passed. Staff https://"+host+"/   Members https://"+host+"/floor")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("preflight", "migrate", "deploy", "release", "smoke"))
+    parser.add_argument("--commit", required=True, help="Full SHA of the reviewed candidate")
+    parser.add_argument("--admin", help="Exact active administrator username")
+    parser.add_argument("--list-admins", action="store_true", help="Show active administrator IDs and usernames in a private terminal")
+    parser.add_argument("--rollback-run", type=int, default=ROLLBACK_RUN)
+    args = parser.parse_args()
 
+    if not re.fullmatch(r"[0-9a-f]{40}", args.commit) or args.rollback_run <= 0:
+        parser.error("Provide a full lowercase commit SHA and a positive rollback run ID.")
+    if args.action in {"deploy", "release", "smoke"} and not args.admin:
+        parser.error("Provide the exact active administrator username with --admin.")
+    if args.list_admins and (args.action != "preflight" or not sys.stdout.isatty()):
+        parser.error("List administrators only during preflight in a private terminal.")
 
-if __name__=="__main__":
     try:
-        main()
+        if args.action == "smoke":
+            verify_app()
+            smoke(args.commit, args.admin)
+            return
+        report = preflight(args)
+        if args.action in {"release", "deploy"}:
+            verify_main_tree(args.commit)
+        if args.action in {"release", "migrate"} and report.unapplied_indexes:
+            migrate(args.commit)
+        if args.action in {"release", "deploy"}:
+            confirm(f"DEPLOY {APP} {args.commit}")
+            read_database(admin=args.admin, require_migration=True)
+            verify_main_tree(args.commit)
+            watch_deployment(args.commit)
+            smoke(args.commit, args.admin)
+    except (ReleaseError, RecoveryError, ValueError) as error:
+        sys.exit(str(error))
+    except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):
+        sys.exit("Operator input interrupted. Verify any already dispatched run before retrying.")
     except psycopg.Error as error:
-        sys.exit("Database check failed ("+type(error).__name__+"). Check Cloud Shell network access and DB privileges.")
+        sys.exit(f"PostgreSQL release check failed ({type(error).__name__}). Verify target, permissions and locks.")
+
+
+if __name__ == "__main__":
+    main()

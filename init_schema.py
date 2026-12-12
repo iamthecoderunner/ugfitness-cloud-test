@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 
@@ -13,7 +14,7 @@ def get_connection():
         sslmode=os.environ.get("SSLMODE", "require"),
     )
 
-with get_connection() as conn:
+def initialize_schema(conn):
     with conn.cursor() as cur:
         cur.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -200,4 +201,10 @@ with get_connection() as conn:
         ON CONFLICT (node_code) DO NOTHING;
         """)
 
-print("Production schema initialized / upgraded successfully.")
+        indexes = Path(__file__).with_name("migrations") / "001_operational_indexes.sql"
+        cur.execute(indexes.read_text(encoding="utf-8"))
+
+if __name__ == "__main__":
+    with get_connection() as conn:
+        initialize_schema(conn)
+    print("Database schema initialized / upgraded successfully.")

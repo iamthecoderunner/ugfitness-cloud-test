@@ -1,13 +1,18 @@
+import hmac
 import os
+import re
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import psycopg
 from flask import Flask, jsonify, render_template, request, session
 from dotenv import load_dotenv
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from werkzeug.security import check_password_hash
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
+from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
 
@@ -15,14 +20,20 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("APP_SECRET_KEY", "").strip()
 if len(app.secret_key) < 32 or app.secret_key.lower().startswith(("replace", "change", "your")):
     raise RuntimeError("Set APP_SECRET_KEY to a randomly generated secret of at least 32 characters.")
+TOKEN_MAX_AGE = int(os.environ.get("TOKEN_MAX_AGE_SECONDS", "28800"))
+if TOKEN_MAX_AGE <= 0:
+    raise RuntimeError("TOKEN_MAX_AGE_SECONDS must be positive.")
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=True,
+    PERMANENT_SESSION_LIFETIME=timedelta(seconds=TOKEN_MAX_AGE),
+    MAX_CONTENT_LENGTH=64 * 1024,
 )
 
-TOKEN_MAX_AGE = int(os.environ.get("TOKEN_MAX_AGE_SECONDS", "28800"))
 serializer = URLSafeTimedSerializer(app.secret_key, salt="ugfitness-auth")
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
+PHILIPPINE_TZ = ZoneInfo("Asia/Manila")
 
 
 # ============================================================
@@ -36,6 +47,7 @@ def get_connection():
         user=os.environ["DBUSER"],
         password=os.environ["DBPASSWORD"],
         sslmode=os.environ.get("SSLMODE", "require"),
+        connect_timeout=5,
     )
 
 
@@ -43,25 +55,123 @@ def iso(value):
     return value.isoformat() if value else None
 
 
-def normalize_uid(uid):
-    if uid is None:
+@app.errorhandler(BadRequest)
+def invalid_request(error):
+    return jsonify(status="error", message=error.description), 400
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def request_too_large(_):
+    return jsonify(status="error", message="Request body exceeds the allowed size."), 413
+
+
+@app.errorhandler(psycopg.Error)
+def database_failure(error):
+    app.logger.error("Database request failed for %s (SQLSTATE %s).", request.endpoint, error.sqlstate)
+    if isinstance(error, psycopg.OperationalError):
+        return jsonify(status="error", message="Database temporarily unavailable."), 503
+    return jsonify(status="error", message="Could not complete the database operation."), 500
+
+
+@app.after_request
+def response_security(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    if response.mimetype == "text/html":
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
+    return response
+
+
+def json_body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise BadRequest("Send a JSON object.")
+    return data
+
+
+def text_field(value, label, max_length, *, required=False):
+    if value is None and not required:
         return None
-    raw = str(uid).strip().upper().replace("-", ":").replace(" ", ":")
-    parts = [p for p in raw.split(":") if p]
+    if not isinstance(value, str):
+        raise BadRequest(f"{label} must be text.")
+    value = value.strip()
+    if not value and required:
+        raise BadRequest(f"{label} is required.")
+    if len(value) > max_length or "\0" in value or any("\ud800" <= c <= "\udfff" for c in value):
+        raise BadRequest(f"{label} must be valid text of at most {max_length} characters.")
+    return value or None
+
+
+def date_field(value, label):
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return parsed
+        except ValueError:
+            pass
+    raise BadRequest(f"{label} must be a calendar date in YYYY-MM-DD format.")
+
+
+def membership_dates(data, current_start=None, current_end=None):
+    start = date_field(data["membership_start"], "Membership start") if "membership_start" in data else current_start
+    end = date_field(data["membership_end"], "Membership end") if "membership_end" in data else current_end
+    if start and end and end < start:
+        raise BadRequest("Membership end must be on or after the start.")
+    return start, end
+
+
+def bounded_query_integer(name, default, minimum, maximum):
+    try:
+        value = int(request.args.get(name, default))
+    except ValueError:
+        raise BadRequest(f"{name} must be an integer.") from None
+    return min(max(value, minimum), maximum)
+
+
+def normalize_uid(uid):
+    if not isinstance(uid, str) or len(uid) > 80 or not uid.isascii():
+        return None
+    raw = uid.strip().upper()
+    parts = re.split(r"[:\s-]+", raw)
+    if len(parts) == 1 and len(raw) in (8, 14, 20):
+        parts = [raw[i:i + 2] for i in range(0, len(raw), 2)]
+    if len(parts) not in (4, 7, 10) or any(not re.fullmatch(r"[0-9A-F]{1,2}", part) for part in parts):
+        return None
     return ":".join(p.zfill(2) for p in parts)
+
+
+def rfid_uid(value):
+    uid = normalize_uid(value)
+    if not uid:
+        raise BadRequest("Enter a 4-, 7-, or 10-byte RFID UID, such as AA:BB:CC:DD.")
+    return uid
 
 
 def device_authorized():
     expected = os.environ.get("DEVICE_API_KEY")
     supplied = request.headers.get("X-Device-Key")
-    return bool(expected and supplied and secrets.compare_digest(expected, supplied))
+    return bool(expected and supplied and secrets.compare_digest(expected.encode(), supplied.encode()))
 
 
-def get_effective_member_status(account_status, membership_end):
+def philippines_today():
+    return datetime.now(PHILIPPINE_TZ).date()
+
+
+def get_effective_member_status(account_status, membership_start, membership_end, today):
     if account_status != "ACTIVE":
         return "INACTIVE"
-    if membership_end and membership_end < date.today():
+    if membership_end and membership_end < today:
         return "EXPIRED"
+    if membership_start and membership_start > today:
+        return "PENDING"
     return "ACTIVE"
 
 
@@ -77,8 +187,7 @@ def get_setting(cur, key, default):
 
 
 def crowd_status(cur, current):
-    low_max = int(get_setting(cur, "crowd_low_max", 5))
-    moderate_max = int(get_setting(cur, "crowd_moderate_max", 10))
+    low_max, moderate_max = crowd_thresholds(cur)
     if current <= low_max:
         status = "LOW"
     elif current <= moderate_max:
@@ -86,6 +195,12 @@ def crowd_status(cur, current):
     else:
         status = "HIGH"
     return status, low_max, moderate_max
+
+
+def crowd_thresholds(cur):
+    cur.execute("SELECT key, value FROM system_settings WHERE key IN ('crowd_low_max','crowd_moderate_max');")
+    thresholds = dict(cur.fetchall())
+    return int(thresholds.get("crowd_low_max", 5)), int(thresholds.get("crowd_moderate_max", 10))
 
 
 def audit(cur, user_id, action, entity_type=None, entity_id=None, details=None):
@@ -105,21 +220,46 @@ def audit(cur, user_id, action, entity_type=None, entity_id=None, details=None):
 ROLE_RANK = {"STAFF": 1, "MANAGEMENT": 2, "ADMIN": 3}
 
 
-def _load_user_by_id(user_id):
-    if not user_id:
+@app.before_request
+def protect_browser_writes():
+    if (
+        request.method in {"GET", "HEAD", "OPTIONS"}
+        or request.endpoint in {"login", "node_heartbeat", "comfort_reading", "rfid_scan"}
+        or "user_id" not in session
+        or request.headers.get("Authorization")
+    ):
+        return None
+    expected = session.get("csrf_token", "")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not secrets.compare_digest(expected.encode(), supplied.encode()):
+        return jsonify(status="error", message="Refresh or sign in again before making changes."), 403
+    return None
+
+
+def auth_revision(user_id, password_hash):
+    # Bind signed credentials to the current password without putting its hash in them.
+    message = f"ugfitness-auth-revision:{user_id}:{password_hash}".encode()
+    return hmac.digest(app.secret_key.encode(), message, "sha256").hex()
+
+
+def _load_user_by_id(user_id, revision):
+    if type(user_id) is not int or not isinstance(revision, str) or not revision.isascii():
         return None
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, username, full_name, role, active
+                SELECT id, username, full_name, role, active, password_hash
                 FROM users
                 WHERE id=%s;
                 """,
                 (user_id,),
             )
             row = cur.fetchone()
-    if not row or not row[4]:
+    if (
+        not row or not row[4] or row[3] not in ROLE_RANK
+        or not hmac.compare_digest(auth_revision(user_id, row[5]), revision)
+    ):
         return None
     return {
         "id": row[0],
@@ -131,18 +271,23 @@ def _load_user_by_id(user_id):
 
 
 def current_user():
-    user_id = session.get("user_id")
-    if user_id:
-        return _load_user_by_id(user_id)
-
     auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        token = auth[7:].strip()
-        try:
-            data = serializer.loads(token, max_age=TOKEN_MAX_AGE)
-            return _load_user_by_id(data.get("user_id"))
-        except (BadSignature, SignatureExpired):
+    if auth:
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer":
             return None
+        try:
+            data = serializer.loads(token.strip(), max_age=TOKEN_MAX_AGE)
+        except BadSignature:
+            return None
+        if isinstance(data, dict):
+            return _load_user_by_id(data.get("user_id"), data.get("auth_revision"))
+        return None
+    if "user_id" in session:
+        user = _load_user_by_id(session.get("user_id"), session.get("auth_revision"))
+        if not user:
+            session.clear()
+        return user
     return None
 
 
@@ -180,7 +325,15 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"status": "ok", "service": "UG Fitness API"})
+    result = {"status": "ok", "service": "UG Fitness API"}
+    marker = Path(__file__).with_name("release_revision.txt")
+    try:
+        revision = marker.read_text(encoding="ascii").strip()
+    except (FileNotFoundError, UnicodeError):
+        revision = ""
+    if re.fullmatch(r"[0-9a-f]{40}", revision):
+        result["revision"] = revision
+    return jsonify(result)
 
 
 @app.get("/api/ready")
@@ -197,11 +350,14 @@ def readiness():
 
 @app.post("/api/auth/login")
 def login():
-    data = request.get_json(silent=True) or {}
-    username = str(data.get("username", "")).strip()
-    password = str(data.get("password", ""))
-    if not username or not password:
+    data = request.get_json(silent=True)
+    username = data.get("username") if isinstance(data, dict) else None
+    password = data.get("password") if isinstance(data, dict) else None
+    if not isinstance(username, str) or not isinstance(password, str):
         return jsonify({"status": "error", "message": "Username and password are required"}), 400
+    username = text_field(username, "Username", 80, required=True)
+    if not 1 <= len(password) <= 1024:
+        return jsonify({"status": "error", "message": "Invalid username or password format"}), 400
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -215,13 +371,17 @@ def login():
             )
             row = cur.fetchone()
 
-    if not row or not row[5] or not check_password_hash(row[2], password):
+    password_valid = check_password_hash(row[2] if row else DUMMY_PASSWORD_HASH, password)
+    if not row or not row[5] or not password_valid:
         return jsonify({"status": "error", "message": "Invalid username or password"}), 401
 
     user = {"id": row[0], "username": row[1], "full_name": row[3], "role": row[4]}
-    session["user_id"] = user["id"]
-    token = serializer.dumps({"user_id": user["id"]})
-    return jsonify({"status": "ok", "user": user, "token": token, "expires_in": TOKEN_MAX_AGE})
+    credentials = {"user_id": user["id"], "auth_revision": auth_revision(user["id"], row[2])}
+    session.clear()
+    session.update(credentials)
+    session["csrf_token"] = secrets.token_urlsafe(32)
+    token = serializer.dumps(credentials)
+    return jsonify(status="ok", user=user, token=token, expires_in=TOKEN_MAX_AGE, csrf_token=session["csrf_token"])
 
 
 @app.post("/api/auth/logout")
@@ -233,7 +393,10 @@ def logout():
 @app.get("/api/auth/me")
 @require_auth
 def me():
-    return jsonify({"status": "ok", "user": request.current_user})
+    data = {"status": "ok", "user": request.current_user}
+    if not request.headers.get("Authorization"):
+        data["csrf_token"] = session.get("csrf_token")
+    return jsonify(data)
 
 
 # ============================================================
@@ -245,11 +408,9 @@ def node_heartbeat():
     if not device_authorized():
         return jsonify({"status": "error", "message": "Unauthorized device"}), 401
 
-    data = request.get_json(silent=True) or {}
-    node_code = str(data.get("node_code", "")).strip()
-    firmware_version = str(data.get("firmware_version", "")).strip() or None
-    if not node_code:
-        return jsonify({"status": "error", "message": "node_code is required"}), 400
+    data = json_body()
+    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+    firmware_version = text_field(data.get("firmware_version"), "Firmware version", 50)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -282,16 +443,16 @@ def comfort_reading():
     if not device_authorized():
         return jsonify({"status": "error", "message": "Unauthorized device"}), 401
 
-    data = request.get_json(silent=True) or {}
-    node_code = str(data.get("node_code", "")).strip()
+    data = json_body()
+    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+    if isinstance(data.get("temperature_c"), bool) or isinstance(data.get("humidity"), bool):
+        raise BadRequest("Temperature and humidity must be numeric.")
     try:
         temperature_c = float(data.get("temperature_c"))
         humidity = float(data.get("humidity"))
     except (TypeError, ValueError):
         return jsonify({"status": "error", "message": "temperature_c and humidity must be numeric"}), 400
 
-    if not node_code:
-        return jsonify({"status": "error", "message": "node_code is required"}), 400
     if not -20 <= temperature_c <= 80:
         return jsonify({"status": "error", "message": "Temperature reading is outside expected range"}), 400
     if not 0 <= humidity <= 100:
@@ -300,7 +461,7 @@ def comfort_reading():
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s;",
+                "SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s FOR UPDATE;",
                 (node_code,),
             )
             node = cur.fetchone()
@@ -352,8 +513,8 @@ def comfort_reading():
 def log_scan(cur, node_id, uid, result_code, message):
     cur.execute(
         """
-        INSERT INTO rfid_scan_events (node_id, uid, result_code, message)
-        VALUES (%s, %s, %s, %s);
+        INSERT INTO rfid_scan_events (node_id, uid, result_code, message, scanned_at)
+        VALUES (%s, %s, %s, %s, clock_timestamp());
         """,
         (node_id, uid, result_code, message),
     )
@@ -364,15 +525,14 @@ def rfid_scan():
     if not device_authorized():
         return jsonify({"status": "error", "message": "Unauthorized device"}), 401
 
-    data = request.get_json(silent=True) or {}
-    uid = normalize_uid(data.get("uid"))
-    node_code = str(data.get("node_code", "")).strip()
-    if not uid or not node_code:
-        return jsonify({"status": "error", "message": "uid and node_code are required"}), 400
+    data = json_body()
+    uid = rfid_uid(data.get("uid"))
+    compact_uid = uid.replace(":", "")
+    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s;", (node_code,))
+            cur.execute("SELECT id, enabled, node_type FROM iot_nodes WHERE node_code=%s FOR UPDATE;", (node_code,))
             node = cur.fetchone()
             if not node:
                 return jsonify({"status": "error", "message": "Unknown IoT node"}), 404
@@ -384,29 +544,39 @@ def rfid_scan():
 
             cur.execute("UPDATE iot_nodes SET last_seen_at=NOW(), updated_at=NOW() WHERE id=%s;", (node_id,))
 
-            cur.execute(
-                """
-                SELECT scanned_at FROM rfid_scan_events
-                WHERE node_id=%s AND uid=%s
-                ORDER BY scanned_at DESC LIMIT 1;
-                """,
-                (node_id, uid),
-            )
-            recent = cur.fetchone()
-            if recent:
-                cur.execute("SELECT EXTRACT(EPOCH FROM (NOW() - %s::timestamptz));", (recent[0],))
-                if float(cur.fetchone()[0]) < 3:
-                    return jsonify({"status": "ignored", "message": "Duplicate scan ignored"}), 200
+            # Serialize the same UID even across readers or before a credential exists.
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));", (uid,))
 
             cur.execute(
                 """
                 SELECT id, card_type, status, member_id, assigned_walkin_id
-                FROM rfid_credentials WHERE uid=%s FOR UPDATE;
+                FROM rfid_credentials WHERE uid IN (%s,%s) ORDER BY id FOR UPDATE;
                 """,
-                (uid,),
+                (uid, compact_uid),
             )
-            credential = cur.fetchone()
+            credentials = cur.fetchall()
+            credential = credentials[0] if len(credentials) == 1 else None
 
+            cur.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM rfid_scan_events
+                    WHERE uid IN (%s,%s) AND scanned_at > NOW()-INTERVAL '3 seconds'
+                ) OR EXISTS (
+                    SELECT 1 FROM visits
+                    WHERE (credential_id=%s OR member_id=%s OR walkin_id=%s) AND exit_method='MANUAL'
+                      AND check_out_at > NOW()-INTERVAL '3 seconds'
+                );
+                """,
+                (uid, compact_uid, credential[0] if credential else None,
+                 credential[3] if credential else None, credential[4] if credential else None),
+            )
+            if cur.fetchone()[0]:
+                return jsonify({"status": "ignored", "message": "Duplicate scan ignored"})
+
+            if len(credentials) > 1:
+                log_scan(cur, node_id, uid, "CARD_CONFLICT", "RFID credential requires staff review")
+                return jsonify(status="error", result="CARD_CONFLICT", message="RFID credential is ambiguous."), 409
             if not credential:
                 log_scan(cur, node_id, uid, "UNKNOWN_CARD", "RFID credential not registered")
                 current = get_occupancy(cur)
@@ -425,10 +595,11 @@ def rfid_scan():
                     log_scan(cur, node_id, uid, "CARD_INACTIVE", "Permanent RFID credential is inactive")
                     return jsonify({"status": "error", "result": "CARD_INACTIVE", "message": "RFID card is inactive"}), 403
 
+                # Wait for an in-progress membership edit before deciding entry.
                 cur.execute(
                     """
                     SELECT member_code, full_name, account_status, membership_start, membership_end
-                    FROM members WHERE id=%s;
+                    FROM members WHERE id=%s FOR KEY SHARE;
                     """,
                     (member_id,),
                 )
@@ -441,15 +612,19 @@ def rfid_scan():
                     """
                     SELECT id FROM visits
                     WHERE member_id=%s AND visit_status='OPEN'
-                    ORDER BY check_in_at DESC LIMIT 1;
+                    ORDER BY check_in_at DESC LIMIT 1 FOR UPDATE;
                     """,
                     (member_id,),
                 )
                 open_visit = cur.fetchone()
 
-                effective_status = get_effective_member_status(account_status, membership_end)
+                effective_status = get_effective_member_status(
+                    account_status, membership_start, membership_end, philippines_today()
+                )
                 if not open_visit and effective_status != "ACTIVE":
                     result_code = "MEMBER_EXPIRED" if effective_status == "EXPIRED" else "MEMBER_INACTIVE"
+                    message = (f"Membership starts on {iso(membership_start)}" if effective_status == "PENDING"
+                               else f"Member is {effective_status.lower()}")
                     log_scan(cur, node_id, uid, result_code, f"Member status: {effective_status}")
                     return jsonify({
                         "status": "error",
@@ -458,10 +633,11 @@ def rfid_scan():
                             "member_code": member_code,
                             "full_name": full_name,
                             "membership_status": effective_status,
+                            "membership_start": iso(membership_start),
                             "membership_end": iso(membership_end),
                         },
                         "occupancy": get_occupancy(cur),
-                        "message": f"Member is {effective_status.lower()}",
+                        "message": message,
                     }), 403
 
 
@@ -469,7 +645,7 @@ def rfid_scan():
                     visit_id = open_visit[0]
                     cur.execute(
                         """
-                        UPDATE visits SET check_out_at=NOW(), visit_status='CLOSED', exit_method='RFID'
+                        UPDATE visits SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='RFID'
                         WHERE id=%s;
                         """,
                         (visit_id,),
@@ -478,13 +654,17 @@ def rfid_scan():
                 else:
                     cur.execute(
                         """
-                        INSERT INTO visits (member_id, credential_id, entry_method, visit_status)
-                        VALUES (%s, %s, 'RFID', 'OPEN')
+                        INSERT INTO visits (member_id, credential_id, entry_method, visit_status, check_in_at)
+                        VALUES (%s, %s, 'RFID', 'OPEN', clock_timestamp())
+                        ON CONFLICT (member_id) WHERE visit_status='OPEN' AND member_id IS NOT NULL DO NOTHING
                         RETURNING id;
                         """,
                         (member_id, credential_id),
                     )
-                    visit_id = cur.fetchone()[0]
+                    inserted = cur.fetchone()
+                    if not inserted:
+                        return jsonify(status="ignored", message="Member already has an open visit")
+                    visit_id = inserted[0]
                     action = "CHECK_IN"
 
                 log_scan(cur, node_id, uid, action, f"{full_name} {'checked in' if action == 'CHECK_IN' else 'checked out'}")
@@ -504,6 +684,9 @@ def rfid_scan():
                 })
 
             if card_type == "TEMPORARY":
+                if credential_status == "INACTIVE":
+                    log_scan(cur, node_id, uid, "CARD_INACTIVE", "Temporary RFID credential is inactive")
+                    return jsonify(status="error", result="CARD_INACTIVE", message="RFID card is inactive"), 403
                 if credential_status != "ASSIGNED" or not walkin_id:
                     log_scan(cur, node_id, uid, "TEMP_CARD_UNASSIGNED", "Temporary card is not assigned")
                     return jsonify({
@@ -522,7 +705,7 @@ def rfid_scan():
                     """
                     SELECT id FROM visits
                     WHERE walkin_id=%s AND visit_status='OPEN'
-                    ORDER BY check_in_at DESC LIMIT 1;
+                    ORDER BY check_in_at DESC LIMIT 1 FOR UPDATE;
                     """,
                     (walkin_id,),
                 )
@@ -532,7 +715,7 @@ def rfid_scan():
                     visit_id = open_visit[0]
                     cur.execute(
                         """
-                        UPDATE visits SET check_out_at=NOW(), visit_status='CLOSED', exit_method='RFID'
+                        UPDATE visits SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='RFID'
                         WHERE id=%s;
                         """,
                         (visit_id,),
@@ -549,13 +732,17 @@ def rfid_scan():
                 else:
                     cur.execute(
                         """
-                        INSERT INTO visits (walkin_id, credential_id, entry_method, visit_status)
-                        VALUES (%s, %s, 'RFID', 'OPEN')
+                        INSERT INTO visits (walkin_id, credential_id, entry_method, visit_status, check_in_at)
+                        VALUES (%s, %s, 'RFID', 'OPEN', clock_timestamp())
+                        ON CONFLICT (walkin_id) WHERE visit_status='OPEN' AND walkin_id IS NOT NULL DO NOTHING
                         RETURNING id;
                         """,
                         (walkin_id, credential_id),
                     )
-                    visit_id = cur.fetchone()[0]
+                    inserted = cur.fetchone()
+                    if not inserted:
+                        return jsonify(status="ignored", message="Walk-in already has an open visit")
+                    visit_id = inserted[0]
                     action = "CHECK_IN"
 
                 log_scan(cur, node_id, uid, action, f"Walk-in {walkin_name} {'checked in' if action == 'CHECK_IN' else 'checked out'}")
@@ -663,7 +850,7 @@ def current_occupants():
 @app.get("/api/activity/recent")
 @require_auth
 def recent_activity():
-    limit = min(max(int(request.args.get("limit", 20)), 1), 100)
+    limit = bounded_query_integer("limit", 20, 1, 100)
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -736,7 +923,7 @@ def latest_comfort():
                     SELECT temperature_c, humidity_percent, recorded_at
                     FROM comfort_readings
                     WHERE node_id=n.id
-                    ORDER BY recorded_at DESC LIMIT 1
+                    ORDER BY recorded_at DESC, id DESC LIMIT 1
                 ) c ON TRUE
                 WHERE n.node_code='COMFORT-01';
                 """
@@ -765,22 +952,39 @@ def latest_comfort():
 @app.get("/api/comfort/history")
 @require_auth
 def comfort_history():
-    hours = min(max(int(request.args.get("hours", 24)), 1), 168)
-    limit = min(max(int(request.args.get("limit", 200)), 1), 1000)
+    hours = bounded_query_integer("hours", 24, 1, 168)
+    limit = bounded_query_integer("limit", 200, 1, 1000)
+    bucket = request.args.get("bucket_minutes")
+    if bucket is not None and bucket not in {"1", "5", "15", "60"}:
+        raise BadRequest("bucket_minutes must be 1, 5, 15, or 60.")
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT c.temperature_c, c.humidity_percent, c.recorded_at
-                FROM comfort_readings c
-                JOIN iot_nodes n ON n.id=c.node_id
-                WHERE n.node_code='COMFORT-01'
-                  AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
-                ORDER BY c.recorded_at DESC
-                LIMIT %s;
-                """,
-                (hours, limit),
-            )
+            if bucket:
+                cur.execute(
+                    """
+                    SELECT avg(c.temperature_c), avg(c.humidity_percent),
+                           date_bin(%s * INTERVAL '1 minute', c.recorded_at,
+                                    TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_start
+                    FROM comfort_readings c
+                    JOIN iot_nodes n ON n.id=c.node_id
+                    WHERE n.node_code='COMFORT-01'
+                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                    GROUP BY bucket_start ORDER BY bucket_start DESC LIMIT %s;
+                    """,
+                    (int(bucket), hours, limit),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT c.temperature_c, c.humidity_percent, c.recorded_at
+                    FROM comfort_readings c
+                    JOIN iot_nodes n ON n.id=c.node_id
+                    WHERE n.node_code='COMFORT-01'
+                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                    ORDER BY c.recorded_at DESC, c.id DESC LIMIT %s;
+                    """,
+                    (hours, limit),
+                )
             rows = cur.fetchall()
     readings = [{
         "temperature_c": float(r[0]),
@@ -798,7 +1002,11 @@ def comfort_history():
 @app.get("/api/members")
 @require_auth
 def members_list():
-    search = f"%{request.args.get('search', '').strip()}%"
+    search = text_field(request.args.get("search"), "Search", 150) or ""
+    status = request.args.get("status", "")
+    if status not in ("", "ACTIVE", "PENDING", "EXPIRED", "INACTIVE"):
+        raise BadRequest("Unknown membership status filter.")
+    today = philippines_today()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -808,8 +1016,9 @@ def members_list():
                 FROM members m
                 LEFT JOIN rfid_credentials r
                   ON r.member_id=m.id AND r.card_type='PERMANENT' AND r.status='ACTIVE'
-                WHERE m.member_code ILIKE %s OR m.full_name ILIKE %s
-                ORDER BY m.full_name;
+                WHERE strpos(lower(m.member_code), lower(%s)) > 0
+                   OR strpos(lower(m.full_name), lower(%s)) > 0
+                ORDER BY m.full_name, m.id;
                 """,
                 (search, search),
             )
@@ -817,11 +1026,14 @@ def members_list():
 
     out = []
     for r in rows:
+        effective = get_effective_member_status(r[5], r[3], r[4], today)
+        if status and status != effective:
+            continue
         out.append({
             "id": r[0], "member_code": r[1], "full_name": r[2],
             "membership_start": iso(r[3]), "membership_end": iso(r[4]),
             "account_status": r[5],
-            "effective_status": get_effective_member_status(r[5], r[4]),
+            "effective_status": effective,
             "contact_number": r[6], "notes": r[7], "rfid_uid": r[8],
         })
     return jsonify({"status": "ok", "members": out})
@@ -830,11 +1042,15 @@ def members_list():
 @app.post("/api/members")
 @require_roles("STAFF")
 def member_create():
-    data = request.get_json(silent=True) or {}
-    member_code = str(data.get("member_code", "")).strip()
-    full_name = str(data.get("full_name", "")).strip()
-    if not member_code or not full_name:
-        return jsonify({"status": "error", "message": "member_code and full_name are required"}), 400
+    data = json_body()
+    member_code = text_field(data.get("member_code"), "Member code", 50, required=True)
+    full_name = text_field(data.get("full_name"), "Full name", 150, required=True)
+    contact = text_field(data.get("contact_number"), "Contact number", 30)
+    notes = text_field(data.get("notes"), "Notes", 2000)
+    status = data.get("account_status", "ACTIVE")
+    if status not in ("ACTIVE", "INACTIVE"):
+        raise BadRequest("Account status must be ACTIVE or INACTIVE.")
+    start, end = membership_dates(data)
 
     try:
         with get_connection() as conn:
@@ -847,11 +1063,7 @@ def member_create():
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
                     RETURNING id;
                     """,
-                    (
-                        member_code, full_name, data.get("membership_start"),
-                        data.get("membership_end"), data.get("account_status", "ACTIVE"),
-                        data.get("contact_number"), data.get("notes"),
-                    ),
+                    (member_code, full_name, start, end, status, contact, notes),
                 )
                 member_id = cur.fetchone()[0]
                 audit(cur, request.current_user["id"], "MEMBER_CREATE", "member", member_id, member_code)
@@ -863,36 +1075,41 @@ def member_create():
 @app.put("/api/members/<int:member_id>")
 @require_roles("STAFF")
 def member_update(member_id):
-    data = request.get_json(silent=True) or {}
-    allowed_status = data.get("account_status")
-    if "account_status" in data and allowed_status not in ("ACTIVE", "INACTIVE"):
-        return jsonify({"status": "error", "message": "Invalid account_status"}), 400
+    data = json_body()
+    status = data.get("account_status")
+    if "account_status" in data and status not in ("ACTIVE", "INACTIVE"):
+        raise BadRequest("Account status must be ACTIVE or INACTIVE.")
+    full_name = (text_field(data["full_name"], "Full name", 150, required=True)
+                 if "full_name" in data else None)
+    contact = text_field(data.get("contact_number"), "Contact number", 30)
+    notes = text_field(data.get("notes"), "Notes", 2000)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT membership_start, membership_end FROM members WHERE id=%s FOR UPDATE;", (member_id,))
+            existing_dates = cur.fetchone()
+            if not existing_dates:
+                return jsonify(status="error", message="Member not found"), 404
+            changes_dates = "membership_start" in data or "membership_end" in data
+            start, end = membership_dates(data, *existing_dates) if changes_dates else existing_dates
             cur.execute(
                 """
                 UPDATE members
                 SET full_name=COALESCE(%s, full_name),
-                    membership_start=COALESCE(%s, membership_start),
-                    membership_end=COALESCE(%s, membership_end),
+                    membership_start=%s,
+                    membership_end=%s,
                     account_status=COALESCE(%s, account_status),
                     contact_number=CASE WHEN %s THEN %s ELSE contact_number END,
                     notes=CASE WHEN %s THEN %s ELSE notes END,
                     updated_at=NOW()
                 WHERE id=%s
-                RETURNING id;
                 """,
                 (
-                    data.get("full_name"), data.get("membership_start"),
-                    data.get("membership_end"), allowed_status,
-                    "contact_number" in data, data.get("contact_number"),
-                    "notes" in data, data.get("notes"), member_id,
+                    full_name, start, end, status,
+                    "contact_number" in data, contact,
+                    "notes" in data, notes, member_id,
                 ),
             )
-            row = cur.fetchone()
-            if not row:
-                return jsonify({"status": "error", "message": "Member not found"}), 404
             audit(cur, request.current_user["id"], "MEMBER_UPDATE", "member", member_id, None)
     return jsonify({"status": "ok"})
 
@@ -900,27 +1117,37 @@ def member_update(member_id):
 @app.post("/api/members/<int:member_id>/assign-rfid")
 @require_roles("STAFF")
 def assign_member_rfid(member_id):
-    data = request.get_json(silent=True) or {}
-    uid = normalize_uid(data.get("uid"))
-    if not uid:
-        return jsonify({"status": "error", "message": "uid is required"}), 400
+    uid = rfid_uid(json_body().get("uid"))
+    aliases = (uid, uid.replace(":", ""))
 
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT id FROM members WHERE id=%s FOR UPDATE;", (member_id,))
+                cur.execute("SELECT id FROM members WHERE id=%s FOR NO KEY UPDATE;", (member_id,))
                 if not cur.fetchone():
                     return jsonify({"status": "error", "message": "Member not found"}), 404
 
                 cur.execute(
-                    "SELECT id, card_type, member_id FROM rfid_credentials WHERE uid=%s FOR UPDATE;",
-                    (uid,),
+                    """
+                    SELECT id, uid, card_type, member_id, status FROM rfid_credentials
+                    WHERE uid IN (%s,%s) OR (member_id=%s AND card_type='PERMANENT')
+                    ORDER BY id FOR UPDATE;
+                    """,
+                    (*aliases, member_id),
                 )
-                existing = cur.fetchone()
-                if existing and existing[1] != "PERMANENT":
+                matches = [card for card in cur.fetchall() if card[1] in aliases]
+                if len(matches) > 1:
+                    return jsonify(status="error", message="Conflicting entries exist for this RFID UID."), 409
+                existing = matches[0] if matches else None
+                if existing and existing[2] != "PERMANENT":
                     return jsonify({"status": "error", "message": "UID belongs to a temporary card"}), 409
-                if existing and existing[2] not in (None, member_id):
+                if existing and existing[3] not in (None, member_id):
                     return jsonify({"status": "error", "message": "UID belongs to another member"}), 409
+                if existing and existing[3] == member_id and existing[4] == "ACTIVE":
+                    return jsonify(status="ok", uid=uid)
+                cur.execute("SELECT 1 FROM visits WHERE member_id=%s AND visit_status='OPEN';", (member_id,))
+                if cur.fetchone():
+                    return jsonify(status="error", message="Close the member's open visit before replacing the card."), 409
 
                 cur.execute(
                     """
@@ -967,7 +1194,8 @@ def temp_cards():
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT r.id, r.uid, r.status, r.assigned_walkin_id, w.full_name
+                SELECT r.id, r.uid, r.status, r.assigned_walkin_id, w.full_name,
+                       EXISTS(SELECT 1 FROM visits v WHERE v.walkin_id=w.id AND v.visit_status='OPEN')
                 FROM rfid_credentials r
                 LEFT JOIN walkins w ON w.id=r.assigned_walkin_id
                 WHERE r.card_type='TEMPORARY'
@@ -977,33 +1205,64 @@ def temp_cards():
             rows = cur.fetchall()
     return jsonify({"status": "ok", "cards": [{
         "id": r[0], "uid": r[1], "card_status": r[2],
-        "assigned_walkin_id": r[3], "assigned_to": r[4],
+        "assigned_walkin_id": r[3], "assigned_to": r[4], "checked_in": r[5],
     } for r in rows]})
 
 
 @app.post("/api/rfid/temp-cards")
 @require_roles("STAFF")
 def temp_card_register():
-    data = request.get_json(silent=True) or {}
-    uid = normalize_uid(data.get("uid"))
-    if not uid:
-        return jsonify({"status": "error", "message": "uid is required"}), 400
+    uid = rfid_uid(json_body().get("uid"))
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO rfid_credentials (uid, card_type, status)
-                    VALUES (%s, 'TEMPORARY', 'AVAILABLE')
+                    SELECT %s, 'TEMPORARY', 'AVAILABLE'
+                    WHERE NOT EXISTS (SELECT 1 FROM rfid_credentials WHERE uid IN (%s,%s))
                     RETURNING id;
                     """,
-                    (uid,),
+                    (uid, uid, uid.replace(":", "")),
                 )
-                card_id = cur.fetchone()[0]
+                inserted = cur.fetchone()
+                if not inserted:
+                    return jsonify(status="error", message="RFID UID already exists"), 409
+                card_id = inserted[0]
                 audit(cur, request.current_user["id"], "TEMP_CARD_REGISTER", "rfid_credential", card_id, uid)
         return jsonify({"status": "ok", "id": card_id, "uid": uid}), 201
     except psycopg.errors.UniqueViolation:
         return jsonify({"status": "error", "message": "RFID UID already exists"}), 409
+
+
+@app.post("/api/rfid/temp-cards/<int:card_id>/release")
+@require_roles("STAFF")
+def release_unused_temp_card(card_id):
+    data = json_body()
+    reason = text_field(data.get("reason"), "Release reason", 500, required=True)
+    walkin_id = data.get("walkin_id")
+    if type(walkin_id) is not int or walkin_id <= 0:
+        raise BadRequest("Select the walk-in assignment to release.")
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT status, assigned_walkin_id FROM rfid_credentials
+            WHERE id=%s AND card_type='TEMPORARY' FOR UPDATE;""", (card_id,),
+        )
+        card = cur.fetchone()
+        if not card:
+            return jsonify(status="error", message="Temporary card not found"), 404
+        if card != ("ASSIGNED", walkin_id):
+            return jsonify(status="error", message="The card assignment changed. Refresh Walk-ins and try again."), 409
+        cur.execute("SELECT 1 FROM visits WHERE walkin_id=%s AND visit_status='OPEN';", (walkin_id,))
+        if cur.fetchone():
+            return jsonify(status="error", message="Use checkout to close the open walk-in visit."), 409
+        cur.execute(
+            "UPDATE rfid_credentials SET status='AVAILABLE', assigned_walkin_id=NULL, updated_at=NOW() WHERE id=%s;",
+            (card_id,),
+        )
+        audit(cur, request.current_user["id"], "TEMP_CARD_RELEASE", "rfid_credential", card_id,
+              f"Walk-in {walkin_id}: {reason}")
+    return jsonify(status="ok")
 
 
 @app.get("/api/walkins")
@@ -1031,24 +1290,27 @@ def walkins_list():
 @app.post("/api/walkins")
 @require_roles("STAFF")
 def walkin_create():
-    data = request.get_json(silent=True) or {}
-    full_name = str(data.get("full_name", "")).strip()
-    temp_uid = normalize_uid(data.get("temp_uid"))
-    if not full_name or not temp_uid:
-        return jsonify({"status": "error", "message": "full_name and temp_uid are required"}), 400
+    data = json_body()
+    full_name = text_field(data.get("full_name"), "Full name", 150, required=True)
+    temp_uid = rfid_uid(data.get("temp_uid"))
+    contact = text_field(data.get("contact_number"), "Contact number", 30)
+    notes = text_field(data.get("notes"), "Notes", 2000)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, status FROM rfid_credentials
-                WHERE uid=%s AND card_type='TEMPORARY' FOR UPDATE;
+                SELECT id, status, card_type FROM rfid_credentials
+                WHERE uid IN (%s,%s) ORDER BY id FOR UPDATE;
                 """,
-                (temp_uid,),
+                (temp_uid, temp_uid.replace(":", "")),
             )
-            card = cur.fetchone()
-            if not card:
+            cards = cur.fetchall()
+            if len(cards) > 1:
+                return jsonify(status="error", message="Conflicting entries exist for this RFID UID."), 409
+            if not cards or cards[0][2] != "TEMPORARY":
                 return jsonify({"status": "error", "message": "Temporary card is not registered"}), 404
+            card = cards[0]
             if card[1] != "AVAILABLE":
                 return jsonify({"status": "error", "message": "Temporary card is not available"}), 409
 
@@ -1058,7 +1320,7 @@ def walkin_create():
                 VALUES (%s, %s, %s)
                 RETURNING id;
                 """,
-                (full_name, data.get("contact_number"), data.get("notes")),
+                (full_name, contact, notes),
             )
             walkin_id = cur.fetchone()[0]
             cur.execute(
@@ -1081,28 +1343,28 @@ def walkin_create():
 @app.post("/api/visits/<int:visit_id>/force-checkout")
 @require_roles("STAFF")
 def force_checkout(visit_id):
-    data = request.get_json(silent=True) or {}
-    reason = str(data.get("reason", "")).strip()
-    if not reason:
-        return jsonify({"status": "error", "message": "reason is required"}), 400
+    reason = text_field(json_body().get("reason"), "Correction reason", 500, required=True)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            # Lock the credential before the visit, matching the RFID scan path.
+            # A legacy visit may reference a card that has since been replaced.
+            # Lock both historical and current cards before the visit, in ID order.
             cur.execute(
                 """
                 SELECT c.id FROM rfid_credentials c
                 JOIN visits v ON v.credential_id=c.id
-                WHERE v.id=%s FOR UPDATE OF c;
+                  OR (c.card_type='PERMANENT' AND c.status='ACTIVE' AND c.member_id=v.member_id)
+                  OR (c.card_type='TEMPORARY' AND c.status='ASSIGNED' AND c.assigned_walkin_id=v.walkin_id)
+                WHERE v.id=%s ORDER BY c.id FOR UPDATE OF c;
                 """,
                 (visit_id,),
             )
             cur.execute(
                 """
                 UPDATE visits
-                SET check_out_at=NOW(), visit_status='CLOSED', exit_method='MANUAL'
+                SET check_out_at=clock_timestamp(), visit_status='CLOSED', exit_method='MANUAL'
                 WHERE id=%s AND visit_status='OPEN'
-                RETURNING credential_id, walkin_id;
+                RETURNING walkin_id;
                 """,
                 (visit_id,),
             )
@@ -1113,16 +1375,15 @@ def force_checkout(visit_id):
                     return jsonify({"status": "error", "message": "Visit is already closed"}), 409
                 return jsonify({"status": "error", "message": "Visit not found"}), 404
 
-            credential_id, walkin_id = row
-            if credential_id and walkin_id:
+            walkin_id = row[0]
+            if walkin_id:
                 cur.execute(
                     """
                     UPDATE rfid_credentials
                     SET status='AVAILABLE', assigned_walkin_id=NULL, updated_at=NOW()
-                    WHERE id=%s AND card_type='TEMPORARY' AND status='ASSIGNED'
-                      AND assigned_walkin_id=%s;
+                    WHERE card_type='TEMPORARY' AND status='ASSIGNED' AND assigned_walkin_id=%s;
                     """,
-                    (credential_id, walkin_id),
+                    (walkin_id,),
                 )
 
             cur.execute(
@@ -1142,21 +1403,18 @@ def force_checkout(visit_id):
 def crowd_settings_get():
     with get_connection() as conn:
         with conn.cursor() as cur:
-            low = int(get_setting(cur, "crowd_low_max", 5))
-            moderate = int(get_setting(cur, "crowd_moderate_max", 10))
+            low, moderate = crowd_thresholds(cur)
     return jsonify({"status": "ok", "low_max": low, "moderate_max": moderate})
 
 
 @app.put("/api/settings/crowd")
 @require_roles("MANAGEMENT")
 def crowd_settings_put():
-    data = request.get_json(silent=True) or {}
-    try:
-        low = int(data.get("low_max"))
-        moderate = int(data.get("moderate_max"))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Thresholds must be integers"}), 400
-    if low < 0 or moderate <= low:
+    data = json_body()
+    low, moderate = data.get("low_max"), data.get("moderate_max")
+    if type(low) is not int or type(moderate) is not int:
+        raise BadRequest("Thresholds must be integers.")
+    if not 0 <= low < moderate <= 2_147_483_647:
         return jsonify({"status": "error", "message": "Require 0 <= low_max < moderate_max"}), 400
 
     with get_connection() as conn:
@@ -1206,7 +1464,9 @@ def open_alerts():
         cur.execute("""SELECT id,severity,message,created_at FROM alerts WHERE NOT acknowledged
             ORDER BY created_at DESC,id DESC LIMIT 100""")
         rows = cur.fetchall()
-    return jsonify(alerts=[dict(id=r[0],severity=r[1],message=r[2],created_at=iso(r[3])) for r in rows])
+    return jsonify(status="ok", alerts=[
+        dict(id=row[0], severity=row[1], message=row[2], created_at=iso(row[3])) for row in rows
+    ])
 
 
 @app.post("/api/alerts/<int:alert_id>/ack")
@@ -1216,6 +1476,10 @@ def acknowledge_alert(alert_id):
         cur.execute("UPDATE alerts SET acknowledged=true,acknowledged_at=NOW() WHERE id=%s AND NOT acknowledged",(alert_id,))
         if cur.rowcount:
             audit(cur,request.current_user["id"],"ALERT_ACK","alert",alert_id)
+        else:
+            cur.execute("SELECT 1 FROM alerts WHERE id=%s;", (alert_id,))
+            if not cur.fetchone():
+                return jsonify(status="error", message="Alert not found"), 404
     return jsonify(status="ok")
 
 
@@ -1224,7 +1488,7 @@ def floor_board():
     return render_template("floor.html", environment='Facility monitor')
 
 
-def floor_response(people, crowd, sample, scan):
+def floor_response(people, crowd, sample, scan, remote=False):
     feedback = None
     if scan:
         feedback = {"CHECK_IN": "Check-in recorded", "CHECKED_IN": "Check-in recorded",
@@ -1234,22 +1498,35 @@ def floor_response(people, crowd, sample, scan):
     label = None
     if age is not None:
         label = "Sample received within the last minute" if age < 60 else f"Last sample {age // 60} min ago"
-    response = jsonify(people=people, crowd=crowd.title(), celsius=float(sample[0]) if sample else None,
-                       humidity=float(sample[1]) if sample else None, sample_label=label, feedback=feedback)
+    payload = dict(people=people, crowd=crowd.title(), celsius=float(sample[0]) if sample else None,
+                   humidity=float(sample[1]) if sample else None, sample_label=label)
+    if remote:
+        payload.update(recorded_at=iso(sample[3]) if sample else None, sample_age_seconds=age)
+    else:
+        payload["feedback"] = feedback
+    response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store"
     return response
 
 @app.get("/api/floor")
 def api_floor():
+    remote = request.args.get("view") == "remote"
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;")
             people = get_occupancy(cur)
             crowd, _, _ = crowd_status(cur, people)
-            cur.execute("""SELECT c.temperature_c, c.humidity_percent, EXTRACT(EPOCH FROM NOW()-c.recorded_at)
-                FROM comfort_readings c JOIN iot_nodes n ON n.id=c.node_id WHERE n.node_code='COMFORT-01'
-                ORDER BY c.recorded_at DESC, c.id DESC LIMIT 1""")
+            cur.execute("""
+                SELECT c.temperature_c, c.humidity_percent,
+                       EXTRACT(EPOCH FROM NOW()-c.recorded_at), c.recorded_at
+                FROM comfort_readings c JOIN iot_nodes n ON n.id=c.node_id
+                WHERE n.node_code='COMFORT-01'
+                ORDER BY c.recorded_at DESC, c.id DESC LIMIT 1;
+                """)
             sample = cur.fetchone()
-            cur.execute("""SELECT result_code FROM rfid_scan_events WHERE scanned_at >= NOW()-INTERVAL '8 seconds'
-                ORDER BY scanned_at DESC, id DESC LIMIT 1""")
-            scan = cur.fetchone()
-    return floor_response(people, crowd, sample, scan)
+            scan = None
+            if not remote:
+                cur.execute("""SELECT result_code FROM rfid_scan_events WHERE scanned_at >= NOW()-INTERVAL '8 seconds'
+                    ORDER BY scanned_at DESC, id DESC LIMIT 1""")
+                scan = cur.fetchone()
+    return floor_response(people, crowd, sample, scan, remote=remote)
