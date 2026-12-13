@@ -115,6 +115,32 @@ class ArtifactTests(unittest.TestCase):
 class ReleaseOperatorTests(unittest.TestCase):
     commit = "a" * 40
 
+    def test_rollback_checks_packaged_revision_and_main_tree_for_manual_run(self):
+        workflow_head = "c" * 40
+        record = {
+            "conclusion": "success", "headBranch": "main", "workflowName": release.WORKFLOW_NAME,
+            "event": "workflow_dispatch", "headSha": workflow_head,
+            "displayTitle": f"UG Fitness {release.BASELINE} {'d' * 32}",
+        }
+        with patch.object(release, "json_output", return_value=record), patch.object(
+            release, "run", side_effect=["same-tree", "same-tree"],
+        ) as git, redirect_stdout(StringIO()) as output:
+            release.verify_rollback(release.ROLLBACK_RUN)
+        self.assertEqual([call.args[-1] for call in git.call_args_list], [
+            release.BASELINE + "^{tree}", workflow_head + "^{tree}",
+        ])
+        self.assertIn(release.BASELINE, output.getvalue())
+        with patch.object(release, "json_output", return_value=record), patch.object(
+            release, "run", side_effect=["different-tree", "main-tree"],
+        ), self.assertRaisesRegex(ReleaseError, "tree differs"):
+            release.verify_rollback(release.ROLLBACK_RUN)
+        with patch.object(release, "json_output", return_value={**record, "displayTitle": "Unrelated workflow"}), \
+                self.assertRaisesRegex(ReleaseError, "dispatch title"):
+            release.verify_rollback(release.ROLLBACK_RUN)
+        with patch.object(release, "json_output", return_value={**record, "event": "push"}), \
+                self.assertRaisesRegex(ReleaseError, "recorded production revision"):
+            release.verify_rollback(release.ROLLBACK_RUN)
+
     def test_preflight_connection_defaults_to_read_only_and_verifies_tls(self):
         with patch.dict(release.os.environ, {"PGUSER": "fixture-operator"}, clear=True), patch.object(
             release.psycopg, "connect",

@@ -476,7 +476,7 @@ function renderHistory() {
     $("historyTable").open = false;
   }
   renderRows("historyRows", rows.slice().reverse().map(row => [
-    fmt(row.recorded_at), row.temperature_c.toFixed(1), row.humidity.toFixed(1)
+    fmt(row.recorded_at), row.temperature_c.toFixed(2), row.humidity.toFixed(2)
   ]));
   drawCharts();
 }

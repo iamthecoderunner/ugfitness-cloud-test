@@ -184,10 +184,57 @@ test("history separates missing intervals and exposes exactly the observed avera
   await page.getByText("View recorded intervals", {exact: true}).press("Enter");
   assert.equal(await page.getByRole("region", {name: "Recorded environmental intervals"}).isVisible(), true);
   assert.equal(await page.locator("#historyRows tr").count(), 3);
-  assert.match(await page.locator("#historyRows tr").first().innerText(), /27\.0\s+67\.0/);
+  assert.match(await page.locator("#historyRows tr").first().innerText(), /27\.00\s+67\.00/);
   await page.getByRole("button", {name: "Sign out", exact: true}).click();
   await page.getByRole("heading", {name: "Staff sign in"}).waitFor();
-  assert.equal(await page.locator("#historyRows").getByText("27.0").count(), 0);
+  assert.equal(await page.locator("#historyRows").getByText("27.00", {exact: true}).count(), 0);
+});
+
+test("history preserves measurement precision and readable axes for dense, flat, extreme and stale data", async t => {
+  const page = await signedIn(t);
+  const end = Date.parse("2026-04-05T17:30:00Z");
+  await page.clock.setFixedTime(end);
+  const sample = (minutesAgo, temperature_c, humidity) => ({
+    recorded_at: new Date(end - 60_000 * minutesAgo).toISOString(), temperature_c, humidity,
+  });
+  let readings = Array.from({length: 61}, (_, index) => sample(60 - index, 26.61, 46.98));
+  const history = "**/api/comfort/history?**";
+  let networkFailed = false;
+  await page.route(history, route => networkFailed
+    ? route.abort("failed") : route.fulfill({json: {status: "ok", readings}}));
+
+  await page.getByLabel("Time range").selectOption("1");
+  await waitText(page, "#historyCoverage", "61 observed intervals");
+  assert.equal((await page.locator("#historyCoverage").innerText()).includes("without samples"), false);
+  await waitText(page, "#temperatureSummary", "Range 26.6 °C");
+  await page.getByText("View recorded intervals", {exact: true}).press("Enter");
+  const latest = page.locator("#historyRows tr").first().locator("td");
+  assert.match(await latest.nth(0).innerText(), /Apr\s+6.*1:30:00/i);
+  assert.deepEqual(await latest.allTextContents().then(cells => cells.slice(1)), ["26.61", "46.98"]);
+
+  readings = [sample(10, -20, 0), sample(0, 80, 100)];
+  await page.getByRole("button", {name: "Refresh data"}).click();
+  await waitText(page, "#temperatureSummary", "Range -20.0–80.0 °C");
+  await waitText(page, "#humiditySummary", "Range 0.0–100.0 %");
+  const observed = await page.locator("#temperatureChart").evaluate(canvas => {
+    const context = canvas.getContext("2d");
+    const {arc} = context;
+    const points = [];
+    context.arc = function (x, y, ...args) {
+      points.push({x, y});
+      return arc.call(this, x, y, ...args);
+    };
+    try { drawCharts(); } finally { context.arc = arc; }
+    return {points, width: canvas.clientWidth, height: canvas.clientHeight};
+  });
+  assert.equal(observed.points.length, 2);
+  for (const {x, y} of observed.points) assert.ok(x >= 0 && x <= observed.width && y >= 0 && y <= observed.height);
+
+  networkFailed = true;
+  await page.getByRole("button", {name: "Refresh data"}).click();
+  await waitText(page, "#historyNote", "History could not refresh");
+  assert.equal(await page.locator("#historyRows tr").count(), 2);
+  assert.deepEqual(await latest.allTextContents().then(cells => cells.slice(1)), ["80.00", "100.00"]);
 });
 
 test("staff forms register, edit, renew, filter and assign member and walk-in cards", async t => {

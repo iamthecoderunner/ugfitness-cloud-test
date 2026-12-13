@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 from tests.postgres_fixture import PostgreSQLTest
 
 
@@ -93,6 +95,26 @@ class MonitoringTests(PostgreSQLTest):
         self.assertEqual([(row["temperature_c"], row["humidity"]) for row in means], [(25, 55), (28, 52)])
         self.assertEqual(self.request("GET", "/api/comfort/history?bucket_minutes=3").status_code, 400)
         self.assertEqual(self.request("GET", "/api/activity/recent?limit=bad").status_code, 400)
+
+    def test_history_preserves_extreme_samples_and_averages_with_a_missing_minute(self):
+        self.user("staff", "STAFF")
+        self.login()
+        with self.connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.executemany("""
+                    INSERT INTO comfort_readings (node_id, temperature_c, humidity_percent, recorded_at)
+                    SELECT id, %s, %s, date_trunc('minute', NOW()) - INTERVAL '10 minutes'
+                        + %s * INTERVAL '1 second'
+                    FROM iot_nodes WHERE node_code='COMFORT-01';
+                    """, [(-20, 0, 0), (79.98, 100, 30), (80, 100, 125), (24, 70, -21600)])
+        response = self.request("GET", "/api/comfort/history?hours=6&bucket_minutes=1")
+        self.assertEqual(response.status_code, 200)
+        rows = response.json["readings"]
+        self.assertEqual([(r["temperature_c"], r["humidity"]) for r in rows], [(29.99, 50), (80, 100)])
+        oldest, newest = (datetime.fromisoformat(row["recorded_at"]) for row in rows)
+        self.assertEqual(newest - oldest, timedelta(minutes=2))
+        raw = self.request("GET", "/api/comfort/history?hours=6").json["readings"]
+        self.assertEqual([(r["temperature_c"], r["humidity"]) for r in raw], [(-20, 0), (79.98, 100), (80, 100)])
 
     def test_remote_floor_omits_reader_feedback_and_private_identity(self):
         self.user("staff", "STAFF")

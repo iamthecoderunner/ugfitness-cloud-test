@@ -28,11 +28,11 @@ DB_HOST = "ugfitness-capstone-db.postgres.database.azure.com"
 DATABASE = "postgres"
 REPO = "iamthecoderunner/ugfitness-cloud-test"
 REMOTE = "https://github.com/" + REPO + ".git"
-BRANCH = "development/defense-readiness"
+BRANCH = "release/integrated-defense-candidate"
 WORKFLOW = "main_ugfitness-capstone-api.yml"
 WORKFLOW_NAME = "Build and deploy Python app to Azure Web App - ugfitness-capstone-api"
-BASELINE = "01b41110b637d0facaaf3a18ab91cb330e4cc4e8"
-ROLLBACK_RUN = 48658244778
+BASELINE = "3343ac275e4261a7c14548ea0715973ae3d5355d"
+ROLLBACK_RUN = 48972522411
 
 
 def run(*args, timeout=60):
@@ -57,7 +57,7 @@ def verify_candidate(commit):
     run("git", "merge-base", "--is-ancestor", BASELINE, commit)
     remote_ref = run("git", "ls-remote", REMOTE, "refs/heads/" + BRANCH).split()
     if not remote_ref or remote_ref[0] != commit:
-        raise ReleaseError("The selected commit differs from the published development branch.")
+        raise ReleaseError("The selected commit differs from the published integrated release branch.")
 
 
 def verify_app():
@@ -89,17 +89,31 @@ def verify_restore_window():
 def verify_rollback(run_id):
     record = json_output(
         "gh", "run", "view", str(run_id), "--repo", REPO,
-        "--json", "conclusion,headBranch,headSha,workflowName",
+        "--json", "conclusion,displayTitle,event,headBranch,headSha,workflowName",
     )
     if (
         record.get("conclusion") != "success"
         or record.get("headBranch") != "main"
         or record.get("workflowName") != WORKFLOW_NAME
         or not re.fullmatch(r"[0-9a-f]{40}", record.get("headSha") or "")
-        or (run_id == ROLLBACK_RUN and record["headSha"] != BASELINE)
     ):
         raise ReleaseError("The rollback run does not identify a verified successful main deployment.")
-    print(f"Rollback workflow run {run_id} at {record['headSha']}.")
+
+    revision = record["headSha"]
+    if record.get("event") == "workflow_dispatch":
+        deployment = re.fullmatch(r"UG Fitness ([0-9a-f]{40}) [0-9a-f]{32}", record.get("displayTitle") or "")
+        if not deployment:
+            raise ReleaseError("The rollback dispatch title does not identify the exact packaged revision.")
+        revision = deployment[1]
+        source_tree = run("git", "rev-parse", revision + "^{tree}")
+        workflow_tree = run("git", "rev-parse", record["headSha"] + "^{tree}")
+        if source_tree != workflow_tree:
+            raise ReleaseError("The rollback package tree differs from the workflow's main tree.")
+    elif record.get("event") != "push":
+        raise ReleaseError("The rollback run has an unexpected trigger.")
+    if run_id == ROLLBACK_RUN and revision != BASELINE:
+        raise ReleaseError("The default rollback run does not identify the recorded production revision.")
+    print(f"Rollback workflow run {run_id}, packaged revision {revision}.")
 
 
 def database_connection(*, read_only):
