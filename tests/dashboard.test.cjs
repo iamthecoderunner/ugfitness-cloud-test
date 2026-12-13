@@ -108,6 +108,7 @@ test("dashboard renders empty states, actual measurements and two responsive his
   await waitText(page, "#occupantsBody", "No one is currently checked in.");
   await waitText(page, "#historyNote", "No sensor samples");
   await waitText(page, "#alertBody", "No open alerts.");
+  await waitText(page, "#alertSummary", "No open alerts");
   const reading = await device(page, "/api/comfort-reading", {
     node_code: "COMFORT-01", temperature_c: 28.4, humidity: 67.5,
   });
@@ -123,6 +124,7 @@ test("dashboard renders empty states, actual measurements and two responsive his
   await evidence(page, "dashboard-desktop.png");
   await page.getByRole("button", {name: "Acknowledge", exact: true}).click();
   await waitText(page, "#alertBody", "No open alerts.");
+  await waitText(page, "#alertSummary", "No open alerts");
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.equal(await page.locator("#temperatureChart").evaluate(canvas => canvas.width > 120), true);
@@ -137,6 +139,59 @@ test("dashboard renders empty states, actual measurements and two responsive his
   await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
   await page.waitForFunction(() => document.querySelector("#temperatureChart").getContext("2d").font.startsWith("24px "));
   assert.equal(await page.locator("#environmentHistory").evaluate(card => card.scrollWidth <= card.clientWidth), true);
+});
+
+test("facility summaries stay visible and retained sensor values carry a stale label", async t => {
+  const page = await signedIn(t, "staff", {width: 390, height: 844});
+  let interrupted = false;
+  let oldSample = false;
+  const responses = {
+    "/api/comfort/latest": () => ({
+      temperature_c: 26.7, temperature_f: 80.06, humidity: 61,
+      recorded_at: new Date(Date.now() - (oldSample ? 120_000 : 1000)).toISOString(),
+    }),
+    "/api/nodes": () => ({nodes: ["ONLINE", "STALE", "OFFLINE", "DISABLED"].map((node_status, index) => ({
+      node_code: `FIXTURE-${index + 1}`, node_status, location: "Synthetic location", last_seen_at: null,
+    }))}),
+    "/api/alerts": () => ({alerts: [{id: 101, severity: "CRITICAL", message: "Synthetic alert", created_at: new Date().toISOString()}]}),
+  };
+  for (const [path, response] of Object.entries(responses)) {
+    await page.route(`**${path}`, route => interrupted ? route.abort("failed") : route.fulfill({json: response()}));
+  }
+  const refresh = page.getByRole("button", {name: "Refresh data"});
+  const stale = page.locator(".metric-reading .reading-stale:visible");
+  await refresh.click();
+  await waitText(page, "#deviceSummary", "1 of 3 online");
+  await waitText(page, "#alertSummary", "1 open · 1 critical");
+  await waitText(page, "#tempC", "26.7 °C");
+  await waitText(page, "#humidity", "61.0 %");
+  assert.equal(await stale.count(), 0);
+  const withinViewport = await page.locator(".feed-summary").evaluateAll(links => links.every(link => {
+    const bounds = link.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= innerHeight;
+  }));
+  assert.equal(withinViewport, true);
+  await page.getByRole("link", {name: /IoT health/}).press("Enter");
+  await page.waitForFunction(() => document.activeElement?.id === "nodesHeading");
+
+  interrupted = true;
+  await refresh.click();
+  await waitText(page, "#deviceSummary", "Unavailable");
+  await waitText(page, "#alertSummary", "Unavailable");
+  await waitText(page, "#readingAt", "Stale sample");
+  assert.equal(await stale.count(), 2);
+  assert.equal(await page.locator("#tempC").textContent(), "26.7 °C");
+  assert.equal(await page.locator("#humidity").textContent(), "61.0 %");
+
+  interrupted = false;
+  await refresh.click();
+  await waitText(page, "#deviceSummary", "1 of 3 online");
+  await waitText(page, "#readingAt", "Sample ·");
+  assert.equal(await stale.count(), 0);
+  oldSample = true;
+  await refresh.click();
+  await waitText(page, "#readingAt", "Stale sample");
+  assert.equal(await stale.count(), 2);
 });
 
 test("history separates missing intervals and exposes exactly the observed averages", async t => {

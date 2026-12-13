@@ -8,17 +8,18 @@ import 'package:http/testing.dart';
 import 'package:ugfitness_monitor/main.dart';
 import 'package:ugfitness_monitor/monitor_api.dart';
 
-http.Response floor() => http.Response(
-  jsonEncode({
-    'people': 1,
-    'crowd': 'Low',
-    'celsius': 25,
-    'humidity': 62,
-    'sample_age_seconds': 120,
-    'feedback': 'Private entrance detail',
-  }),
-  200,
-);
+http.Response floor({String crowd = 'Low', int sampleAge = 120}) =>
+    http.Response(
+      jsonEncode({
+        'people': 1,
+        'crowd': crowd,
+        'celsius': 25,
+        'humidity': 62,
+        'sample_age_seconds': sampleAge,
+        'feedback': 'Private entrance detail',
+      }),
+      200,
+    );
 
 void main() {
   testWidgets('compact large-text layout keeps monitoring and sign-in usable', (
@@ -98,6 +99,43 @@ void main() {
       expect(find.textContaining('Connected'), findsOneWidget);
     },
   );
+
+  testWidgets('crowd advisory distinguishes current and retained readings', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var crowd = 'Moderate';
+    var offline = false;
+    final api = MonitorApi(
+      Uri.parse('https://fixture.example'),
+      client: MockClient((_) async {
+        if (offline) throw http.ClientException('Synthetic offline');
+        return floor(crowd: crowd, sampleAge: 10);
+      }),
+    );
+    await tester.pumpWidget(MonitorApp(api: api));
+    await tester.pumpAndSettle();
+    expect(find.text('Moderate'), findsOneWidget);
+    expect(find.text('Stale'), findsNothing);
+
+    crowd = 'High';
+    await tester.tap(find.byTooltip('Refresh now'));
+    await tester.pumpAndSettle();
+    expect(find.text('High'), findsOneWidget);
+    expect(find.text('Consider visiting at a quieter time.'), findsOneWidget);
+
+    offline = true;
+    await tester.tap(find.byTooltip('Refresh now'));
+    await tester.pumpAndSettle();
+    expect(find.text('High'), findsOneWidget);
+    expect(find.text('Last reported advisory'), findsOneWidget);
+    expect(find.text('Consider visiting at a quieter time.'), findsNothing);
+    expect(find.text('Stale'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('does not overlap refreshes and pauses outside the foreground', (
     tester,

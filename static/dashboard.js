@@ -21,6 +21,7 @@ let activeView = "monitor";
 let historyData = null;
 let historyState = "waiting";
 let sampleTime = null;
+let sampleRefreshFailed = false;
 let bandsDirty = false;
 
 function renderRows(id, rows, emptyMessage = "No records") {
@@ -55,6 +56,12 @@ function badge(status, label = status) {
   if (/^[A-Z_]+$/.test(status)) element.classList.add(status);
   element.textContent = label;
   return element;
+}
+
+function renderFeedSummary(id, label, tone = "neutral") {
+  const summary = $(id);
+  if (summary.textContent !== label) summary.textContent = label;
+  summary.dataset.tone = tone;
 }
 
 async function api(path, options = {}) {
@@ -116,10 +123,13 @@ function showLogin(message = "") {
     memberSearchVersion++;
     walkinListVersion++;
     historyData = sampleTime = null;
+    sampleRefreshFailed = false;
     historyState = "waiting";
     $("historyTable").open = false;
     renderHistory();
     $("historyFreshness").textContent = "";
+    renderFeedSummary("deviceSummary", "Waiting for devices");
+    renderFeedSummary("alertSummary", "Waiting for alerts");
     $("thresholds").replaceChildren();
     delete $("thresholds").dataset.bands;
   }
@@ -257,14 +267,15 @@ function renderSync() {
     );
     return item;
   }));
+  const stale = Boolean(sampleTime && (sampleRefreshFailed || Date.now() - Date.parse(sampleTime) > 60_000));
+  $("readingAt").classList.toggle("stale-reading", stale);
+  for (const indicator of document.querySelectorAll(".reading-stale")) indicator.hidden = !stale;
   if (sampleTime) {
-    const stale = Date.now() - Date.parse(sampleTime) > 60_000;
-    $("readingAt").classList.toggle("stale-reading", stale);
     $("readingAt").textContent = (stale ? "Stale sample · " : "Sample · ") + fmt(sampleTime) + " PHT";
   }
   const freshness = $("readingAt").textContent;
   if ($("historyFreshness").textContent !== freshness) $("historyFreshness").textContent = freshness;
-  $("historyFreshness").classList.toggle("stale-reading", $("readingAt").classList.contains("stale-reading"));
+  $("historyFreshness").classList.toggle("stale-reading", stale);
 }
 
 function refreshGroup(name, force = false) {
@@ -384,34 +395,43 @@ async function refreshFacility(current) {
   const results = await Promise.allSettled(paths.map(path => api(path)));
   if (!current()) return;
   const [comfort, devices, notices] = results.map(result => result.status === "fulfilled" ? result.value : null);
+  sampleRefreshFailed = !comfort;
   if (comfort) {
     const available = comfort.reading !== null;
     $("tempC").textContent = available ? comfort.temperature_c.toFixed(1) + " °C" : "—";
     $("tempF").textContent = available ? comfort.temperature_f.toFixed(1) + " °F" : "No reading yet";
     $("humidity").textContent = available ? comfort.humidity.toFixed(1) + " %" : "—";
     sampleTime = comfort.recorded_at || null;
-    if (!sampleTime) {
-      $("readingAt").textContent = "No sensor sample";
-      $("readingAt").classList.remove("stale-reading");
-    }
+    if (!sampleTime) $("readingAt").textContent = "No sensor sample";
   } else if (!sampleTime) {
     $("readingAt").textContent = "Sensor data unavailable";
   }
   if (devices) {
+    const active = devices.nodes.filter(node => node.node_status !== "DISABLED");
+    const online = active.filter(node => node.node_status === "ONLINE").length;
+    renderFeedSummary("deviceSummary", active.length ? `${online} of ${active.length} online` : "No active devices",
+      active.length ? (online === active.length ? "healthy" : "warning") : "neutral");
     renderRows("nodesBody", devices.nodes.map(node => [
       node.node_code, node.location, badge(node.node_status), fmt(node.last_seen_at)
     ]), "No devices configured.");
-  } else if ($("nodesBody").querySelector(".empty-row")) {
-    renderRows("nodesBody", [], "Device status unavailable.");
+  } else {
+    renderFeedSummary("deviceSummary", "Unavailable", "warning");
+    if ($("nodesBody").querySelector(".empty-row")) renderRows("nodesBody", [], "Device status unavailable.");
   }
   if (notices) {
-    $("alertStatus").textContent = notices.alerts.length ? notices.alerts.length + " awaiting review" : "";
+    const count = notices.alerts.length;
+    const critical = notices.alerts.filter(notice => notice.severity === "CRITICAL").length;
+    const total = count === 100 ? "100+" : count;
+    const label = count ? `${total} open${critical ? ` · ${critical} critical` : ""}` : "No open alerts";
+    renderFeedSummary("alertSummary", label, critical ? "critical" : count ? "warning" : "healthy");
+    $("alertStatus").textContent = count ? total + " awaiting review" : "";
     renderRows("alertBody", notices.alerts.map(notice => {
       const message = document.createElement("span");
       message.append(badge(notice.severity), document.createTextNode(" " + notice.message));
       return [fmt(notice.created_at), message, alertAction(notice)];
     }), "No open alerts.");
   } else {
+    renderFeedSummary("alertSummary", "Unavailable", "warning");
     $("alertStatus").textContent = "Could not refresh alerts.";
   }
   if (results.some(result => result.status === "rejected")) throw new Error("Facility refresh incomplete");

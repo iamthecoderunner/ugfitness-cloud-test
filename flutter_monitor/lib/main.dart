@@ -151,6 +151,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     final oldData =
         snapshot != null &&
         now.difference(snapshot.receivedAt) >= const Duration(minutes: 1);
+    final retainedData = snapshot != null && (disconnected || oldData);
     final (status, icon, tone) = switch ((disconnected, oldData, snapshot)) {
       (true, _, _) => ('Disconnected', Icons.cloud_off, MonitorTokens.error),
       (_, true, _) => ('Stale data', Icons.schedule, MonitorTokens.warning),
@@ -252,9 +253,16 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                           ),
                         ],
                         const SizedBox(height: MonitorTokens.sectionGap),
-                        _OccupancyPanel(snapshot: snapshot),
+                        _OccupancyPanel(
+                          snapshot: snapshot,
+                          stale: retainedData,
+                        ),
                         const SizedBox(height: MonitorTokens.sectionGap),
-                        _EnvironmentReadings(snapshot: snapshot, now: now),
+                        _EnvironmentReadings(
+                          snapshot: snapshot,
+                          now: now,
+                          retainedData: retainedData,
+                        ),
                         if (_staff != null && snapshot != null) ...[
                           const SizedBox(height: MonitorTokens.sectionGap),
                           const _SectionHeading('IoT devices'),
@@ -304,9 +312,10 @@ class _SectionHeading extends StatelessWidget {
 }
 
 class _OccupancyPanel extends StatelessWidget {
-  const _OccupancyPanel({required this.snapshot});
+  const _OccupancyPanel({required this.snapshot, required this.stale});
 
   final FacilitySnapshot? snapshot;
+  final bool stale;
 
   @override
   Widget build(BuildContext context) {
@@ -317,6 +326,11 @@ class _OccupancyPanel extends StatelessWidget {
       'high' => ('High', MonitorTokens.error),
       _ => ('Unavailable', MonitorTokens.secondary),
     };
+    final hint = stale
+        ? 'Last reported advisory'
+        : crowd == 'high'
+        ? 'Consider visiting at a quieter time.'
+        : null;
     return Container(
       decoration: BoxDecoration(
         color: MonitorTokens.elevated,
@@ -354,18 +368,50 @@ class _OccupancyPanel extends StatelessWidget {
           ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: MonitorTokens.surface,
-              border: Border(top: BorderSide(color: MonitorTokens.border)),
+              border: Border(
+                top: const BorderSide(color: MonitorTokens.border),
+                left: BorderSide(color: tone, width: 3),
+              ),
             ),
-            child: Wrap(
-              spacing: MonitorTokens.inset,
-              runSpacing: MonitorTokens.gap,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text('Crowd advisory', style: MonitorTokens.label),
-                Text(level, style: MonitorTokens.label.copyWith(color: tone)),
+                Wrap(
+                  spacing: MonitorTokens.inset,
+                  runSpacing: MonitorTokens.gap,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Crowd advisory', style: MonitorTokens.label),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: MonitorTokens.elevated,
+                        borderRadius: MonitorTokens.radius,
+                        border: Border.all(color: tone),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Text(
+                          level,
+                          style: MonitorTokens.label.copyWith(
+                            color: tone,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (hint != null) ...[
+                  const SizedBox(height: MonitorTokens.gap),
+                  Text(hint, style: MonitorTokens.label),
+                ],
               ],
             ),
           ),
@@ -376,15 +422,20 @@ class _OccupancyPanel extends StatelessWidget {
 }
 
 class _EnvironmentReadings extends StatelessWidget {
-  const _EnvironmentReadings({required this.snapshot, required this.now});
+  const _EnvironmentReadings({
+    required this.snapshot,
+    required this.now,
+    required this.retainedData,
+  });
 
   final FacilitySnapshot? snapshot;
   final DateTime now;
+  final bool retainedData;
 
   @override
   Widget build(BuildContext context) {
     final age = snapshot?.ageAt(now);
-    final stale = snapshot?.hasStaleSample(now) ?? false;
+    final stale = retainedData || (snapshot?.hasStaleSample(now) ?? false);
     final sample = age == null
         ? (snapshot == null
               ? 'Waiting for sensor readings'
@@ -416,6 +467,7 @@ class _EnvironmentReadings extends StatelessWidget {
                     unit: '°C',
                     unavailableLabel: 'Temperature unavailable',
                     tone: MonitorTokens.temperature,
+                    stale: stale,
                   ),
                 ),
                 SizedBox(
@@ -426,6 +478,7 @@ class _EnvironmentReadings extends StatelessWidget {
                     unit: '%',
                     unavailableLabel: 'Humidity unavailable',
                     tone: MonitorTokens.humidity,
+                    stale: stale,
                   ),
                 ),
               ],
@@ -451,6 +504,7 @@ class _ReadingTile extends StatelessWidget {
     required this.unit,
     required this.unavailableLabel,
     required this.tone,
+    required this.stale,
   });
 
   final String label;
@@ -458,6 +512,7 @@ class _ReadingTile extends StatelessWidget {
   final String unit;
   final String unavailableLabel;
   final Color tone;
+  final bool stale;
 
   @override
   Widget build(BuildContext context) => _Panel(
@@ -466,10 +521,25 @@ class _ReadingTile extends StatelessWidget {
       children: [
         Text(label, style: MonitorTokens.label),
         const SizedBox(height: MonitorTokens.gap),
-        Text(
-          value == null ? '—' : '${value!.toStringAsFixed(1)} $unit',
-          semanticsLabel: value == null ? unavailableLabel : null,
-          style: MonitorTokens.reading.copyWith(color: tone),
+        Wrap(
+          spacing: MonitorTokens.gap,
+          runSpacing: MonitorTokens.gap / 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              value == null ? '—' : '${value!.toStringAsFixed(1)} $unit',
+              semanticsLabel: value == null ? unavailableLabel : null,
+              style: MonitorTokens.reading.copyWith(color: tone),
+            ),
+            if (stale && value != null)
+              Text(
+                'Stale',
+                semanticsLabel: '$label reading is stale',
+                style: MonitorTokens.label.copyWith(
+                  color: MonitorTokens.warning,
+                ),
+              ),
+          ],
         ),
       ],
     ),

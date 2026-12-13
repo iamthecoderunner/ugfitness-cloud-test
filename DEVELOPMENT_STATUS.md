@@ -1,5 +1,11 @@
 # UG Fitness development checkpoint
 
+## Patch 05A visual review
+
+- `fix/patch05a-visual-refinement` starts at `9cd72d2`. The Industrial Performance overview places IoT health and open alerts above the fold at 1280 × 720 and 390 × 844. Staff tables show denser rows and preserve labeled controls. UG Control and UG Monitor mark retained sensor readings beside the values, and UG Monitor gives the current crowd advisory a clearer visual hierarchy.
+- The paired Chromium renders used disposable PostgreSQL schemas with synthetic fixtures. Across six sampled views, clipped table cells accounted for 37 incomplete axe contrast checks before the change. The revised views reported zero incomplete checks and zero violations. Both history plots kept their axis labels within bounds at 1440, 768 and 390 CSS px and at 320 CSS px with 200% text.
+- Nine Chromium scenarios, six isolated monitoring regressions and 12 Flutter tests passed. Flutter analysis reported zero issues. The review ZIP contains the paired browser and Flutter widget captures and the measured browser results.
+
 ## Patch 05 integrated defense candidate
 
 - `release/integrated-defense-candidate` integrates Patch 03 at `22c7d68292ea001b1f6253a8a218c6e867c44344` and Patch 04 at `e7967f7e9bf91027b7e7db228c3c7201873a041d`. Their shared baseline `6a76bc758f792a66716bb169f9876b05bdd88ff4` has the same tree as owner-reported production release `3343ac275e4261a7c14548ea0715973ae3d5355d`.

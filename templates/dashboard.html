@@ -55,13 +55,31 @@
       <h1 id="monitorHeading" tabindex="-1">Facility overview</h1>
       <button id="refreshAll" class="secondary">Refresh data</button>
     </div>
-    <ul id="sync" class="sync" aria-label="Data refresh status"></ul>
+    <nav class="feed-summaries" aria-label="Facility health and alerts">
+      <a class="feed-summary" href="#nodesHeading">
+        <span>IoT health</span>
+        <strong id="deviceSummary">Waiting for devices</strong>
+      </a>
+      <a class="feed-summary" href="#alertsHeading">
+        <span>Open alerts</span>
+        <strong id="alertSummary">Waiting for alerts</strong>
+      </a>
+    </nav>
     <div class="grid metrics">
       <article class="card metric occupancy-card"><h2 class="label">Estimated occupancy</h2><p id="occupancy" class="kpi">—</p><small>Open check-ins</small></article>
       <article class="card metric crowd-card"><h2 class="label">Crowd advisory</h2><p class="kpi"><span id="crowd" class="badge">—</span></p><ol id="thresholds" class="crowd-bands" role="list" aria-label="Management-configured crowd advisory ranges"></ol></article>
-      <article class="card metric temperature-card"><h2 class="label">Temperature</h2><p id="tempC" class="kpi">—</p><p id="tempF" class="small muted"></p></article>
-      <article class="card metric humidity-card"><h2 class="label">Relative humidity</h2><p id="humidity" class="kpi">—</p><p id="readingAt" class="small muted">Waiting for a sensor reading</p></article>
+      <article class="card metric temperature-card">
+        <h2 class="label">Temperature</h2>
+        <p class="kpi metric-reading"><span id="tempC">—</span><span class="reading-stale" hidden>Stale</span></p>
+        <p id="tempF" class="small muted"></p>
+      </article>
+      <article class="card metric humidity-card">
+        <h2 class="label">Relative humidity</h2>
+        <p class="kpi metric-reading"><span id="humidity">—</span><span class="reading-stale" hidden>Stale</span></p>
+        <p id="readingAt" class="small muted">Waiting for a sensor reading</p>
+      </article>
     </div>
+    <ul id="sync" class="sync" aria-label="Data refresh status"></ul>
 
     <div class="two">
       <article class="card">
@@ -111,11 +129,11 @@
 
     <div class="two">
       <article class="card">
-        <h2 id="nodesHeading">IoT devices</h2>
-        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="nodesHeading"><table><thead><tr><th scope="col">Node</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Last seen (PHT)</th></tr></thead><tbody id="nodesBody"></tbody></table></div>
+        <h2 id="nodesHeading" tabindex="-1">IoT devices</h2>
+        <div class="table-scroll monitor-table" tabindex="0" role="region" aria-labelledby="nodesHeading"><table><thead><tr><th scope="col">Node</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Last seen (PHT)</th></tr></thead><tbody id="nodesBody"></tbody></table></div>
       </article>
       <article class="card">
-        <h2 id="alertsHeading">Open alerts</h2>
+        <h2 id="alertsHeading" tabindex="-1">Open alerts</h2>
         <p id="alertStatus" class="small muted" role="status"></p>
         <div class="table-scroll monitor-table" tabindex="0" role="region" aria-labelledby="alertsHeading"><table><thead><tr><th scope="col">Received (PHT)</th><th scope="col">Condition</th><th scope="col">Action</th></tr></thead><tbody id="alertBody"></tbody></table></div>
       </article>
