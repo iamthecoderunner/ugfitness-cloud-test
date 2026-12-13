@@ -1,6 +1,6 @@
 # UG Fitness objective technical evaluation
 
-Use these procedures for engineering acceptance and the objective testing portion of Chapter 4. Treat the numerical criteria as proposed project targets and record adviser-approved criteria before collecting results. No physical, production or questionnaire results have been entered.
+Use these procedures for engineering acceptance and the objective testing portion of Chapter 4. Treat the numerical criteria as proposed project targets and record adviser-approved criteria before collecting results. These recording sheets are blank. The owner's reported communication observations are in the release record. [Integrated evidence](release-candidate.md)
 
 ## Set up and record the conditions
 
@@ -85,6 +85,34 @@ Record network-off and restored times, stale indicator time, first new settled c
 | Physical hardware | Record device IDs or aliases, firmware, calibrated reference specifications where applicable and recorded measurements. |
 | Live production verification | Record the authorized operator, scope, deployment run and observations from approved operations. Keep database credentials and record contents private. |
 | Respondent evaluation | Maintain a separate questionnaire dataset, approved recruitment and consent records, and analysis. |
+
+### Paired reference measurements
+
+Allow both instruments to stabilize together at the documented location. Record a pair only when source and reference times align to the agreed tolerance. Record missing or rejected pairs separately. Temperature error is ESP32 minus reference in °C. Relative humidity error is ESP32 minus reference in percentage points. For each measure, report usable pairs, mean absolute error, mean signed error and largest absolute error. Record instrument tolerance and compare with the adviser-approved criterion.
+
+| Pair | Time PHT | Reference °C | SHT31 °C | Error °C | Reference % RH | SHT31 % RH | Error pp | Accepted evidence ID or reason excluded |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| | | | | | | | | |
+
+### Recognition, transaction and latency log
+
+Use a test tag alias and a shared time base. Count recognition separately from correct check-in or checkout. Record the last settled open-visit count, then compare it with each view after the next successful poll. Record timeouts in the denominator alongside p50, p95 and maximum of completed attempts. Observe the idle RFID heartbeat, relative humidity and temperature sample cadence before and after an approved network interruption.
+
+| Attempt | Test and tag alias | Presentation time | Accepted API or ledger time | First settled view time | Expected / observed transition | Ledger / staff / floor / phone counts | Outcome or timeout | Evidence ID |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | | | |
+
+### Evidence checklist and defect record
+
+- Save the candidate, build fingerprints and evidence type with each recording.
+- Keep time bases, ambient conditions, instrument models, attempt count and approved criteria with the result.
+- Preserve failures, exclusions, skipped cases, recovery observations and their reasons.
+- Redact member data, full RFID identifiers and credentials before placing any evidence in the review archive.
+- Save the original evidence privately and reference only its authorized redacted copy in the defense materials.
+
+| Defect ID | Severity and impact | Candidate / environment | Criterion and repro conditions | Expected and observed | Evidence ID | Remediation / retest / owner |
+| --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | |
 
 ## ISO/IEC 25010:2011 evidence map
 

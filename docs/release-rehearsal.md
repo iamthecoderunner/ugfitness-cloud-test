@@ -1,50 +1,40 @@
-# Release rehearsal and transition safety
+# Integrated release rehearsal and rollback
 
-The rehearsal used exact application revision `10dbe881e65d14d14fc66c8156a52116c5cf04e9`, isolated PostgreSQL 17.12 and disposable synthetic data. The QA branch starts at `09ef8eb`. The operator helper still requires the exact release candidate on `development/defense-readiness` and verifies that the development tree matches `main` before dispatch.
+The integrated development rehearsal used the exact package generated from `7b9c7d33a8b33f989038d95abd3e6173c6c23df1`, Python 3.14.10 and PostgreSQL 17.12 over loopback. The final review commit is recorded in the integration draft and package checksum record. [Test results](release-candidate.md)
 
-## Rehearsed controls
-
-| Control | Evidence and result |
+| Check | Result |
 | --- | --- |
-| Read-only preflight | Real catalog checks ran in a read-only transaction against the disposable schema. Mocked connection checks verified the exact intended host, TLS hostname verification and default read-only setting. |
-| Compatibility | An incompatible legacy column, a mismatched index and a missing valid open-visit invariant were rejected. The checker verifies PostgreSQL 14 or newer, declared types, required uniqueness, known enabled nodes and valid crowd bands. |
-| Restore window | Mocked Azure metadata exercised a ready server and valid window, and rejected a different host, unready state, zero retention, missing timestamp, naive timestamp and a future boundary. Actual recovery coverage remains an owner-side check. |
-| Conflict detection and preservation | Real PostgreSQL rejected duplicate member assignments and ambiguous canonical/compact UIDs before index changes. Synthetic scan, card and visit rows survived successful migration and repeat application. |
-| Partial migration rollback | A synthetic relation occupied the name of the last index. PostgreSQL created an earlier missing index within the transaction, the final check rejected the incomplete result, and the earlier index and all test rows returned to their original state. Removing the obstruction allowed a clean retry and an idempotent repeat. |
-| Exact ZIP | The rehearsal extracted the allowlisted committed files, compared each byte to Git and started Flask from the extracted files. The exact revision marker was served by `/api/health`. All 26 isolated HTTPS checks passed, including auth, asset delivery, aggregate privacy and a synthetic heartbeat. |
-| Dispatch gates | A local run of the workflow's Bash check accepted a matching committed tree. It rejected a different tree, invalid SHA syntax, a missing commit and an invalid request ID. Both workflow jobs are guarded to the `main` ref. |
-| Authorization and interruption | Mocked operator tests verified separate migration and deployment confirmations, verified no write connection after declining migration, and checked the unique dispatch title. The helper now prints the correlation ID before attempting the remote call. |
-| Rollback practice | GitHub reported run `48658244778` as successful, triggered by a push to `main` at `01b4111`, with the expected Azure workflow name. The owner still needs to match that run to the actual Azure deployment record and available rollback artifact. [GitHub run](https://github.com/iamthecoderunner/ugfitness-cloud-test/actions/runs/48658244778) |
+| Exact archive | `package_release.py` used the full Git SHA and committed allowlist. The rehearsal compared each archived file with the commit and extracted only those files. The ZIP carries the Flask entry point, requirements, two templates, both JavaScript entry points, their stylesheets, and `release_revision.txt`. |
+| Application rehearsal | The unpacked app served all 26 HTTPS smoke checks with a trusted loopback certificate and a disposable PostgreSQL schema. Health returned the exact revision. Checks included staff sign-in and logout, protected reads, public floor privacy and synthetic device heartbeat. |
+| Database compatibility | Isolated PostgreSQL catalog tests covered incompatible column types, invalid or mismatched indexes, RFID aliases, read-only checks, repeatable additive indexes and transactional rollback on a staged index conflict. The integrated source carries the existing schema and migrations. `date_bin` requires PostgreSQL 14 or later. |
+| Trigger and dispatch guards | The YAML has only `workflow_dispatch`, and both deployment-path jobs require `main`. The actual Bash guard accepted a matching tree and rejected a different tree, a missing commit, an invalid SHA and an invalid request ID. Mocked release tests exercised separate approvals and tracked dispatch by request title. |
+| Windows guide | PowerShell 7.7.1 parsed nine command blocks on Linux. Offline tests covered native argument boundaries, nonzero exit handling and paginated detection of a queued workflow. |
 
-Run the isolated checks from the reviewed checkout with the disposable `UG_TEST_DATABASE_URL` configured privately.
+## Current production rollback evidence
 
-```sh
-.venv/bin/python -m unittest tests.test_release tests.test_migration -v
-.venv/bin/python -m tests.loopback_smoke --commit "$(git rev-parse HEAD)"
+The owner reports the currently served application is `3343ac275e4261a7c14548ea0715973ae3d5355d`. The GitHub workflow run `48972522411` succeeded on `main` at `6a76bc758f792a66716bb169f9876b05bdd88ff4`. Its manual dispatch title records the packaged revision `3343ac2` and a correlation value. The two commits have identical trees. The release helper validates both pieces of run identity. [Successful manual run](https://github.com/iamthecoderunner/ugfitness-cloud-test/actions/runs/48972522411)
+
+GitHub listed an unexpired `ugfitness-python-app` artifact for that run. The current development workspace received a Forbidden response from the Actions artifact download target. The locally retained `ugfitness-app-3343ac2.zip` passed checksum and archive CRC checks. Rebuilding from the exact prior commit produced the same bytes, including `release_revision.txt`. The prior ZIP and checksum accompany the owner handoff. The owner must correlate the run and served revision in Azure before authorizing a rollback.
+
+```powershell
+$PriorRevision = '3343ac275e4261a7c14548ea0715973ae3d5355d'
+$PriorZip = Join-Path $PWD 'ugfitness-app-3343ac2.zip'
+& .\.venv\Scripts\python.exe .\package_release.py $PriorRevision $PriorZip
+if ($LASTEXITCODE -ne 0) { throw 'Baseline reconstruction failed. Verify the source and output path.' }
+$Expected = '885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $PriorZip).Hash -ine $Expected) {
+    throw 'Rollback ZIP digest differs from the recorded baseline.'
+}
 ```
 
-The checked-in test harness accepts only `ugfitness_test` on an explicit loopback port. Operator and Azure responses were simulated. [Rehearsal harness](../tests/loopback_smoke.py) · [Release regressions](../tests/test_release.py) · [Workflow](../.github/workflows/main_ugfitness-capstone-api.yml)
+Run the reconstruction in a clean checkout with the baseline commit available and an unused output path. Hold rollback if the exact prior source, baseline bytes or Azure deployment match is unresolved. The earlier automatic workflow at `01b4111` is historical evidence. [Earlier transition rehearsal](https://github.com/iamthecoderunner/ugfitness-cloud-test/blob/3343ac275e4261a7c14548ea0715973ae3d5355d/docs/release-rehearsal.md)
 
-## Transition from the legacy automatic workflow
+## Authorized release sequence
 
-Git history at `01b4111` contains a push trigger for `main` and also supports manual dispatch. The reviewed workflow has only manual dispatch, the two `main` guards, exact tree verification and GitHub deployment concurrency.
+1. Verify the authorized Azure subscription, App Service hostname and HTTPS-only state, Python 3.14 runtime, source ZIP build settings, approved PostgreSQL host and version, database TLS, schema and conflicts. Verify point-in-time restore coverage and the prior ZIP. Record app setting names and status privately.
+2. Confirm the exact active administrator. Recover it only if separately approved and required. The Patch 05 source introduces no migration. Resolve any pending baseline indexes and approve a database change separately before confirming `MIGRATE`.
+3. Approve the exact reviewed tree, maintenance window and integration PR. Check for pending runs and the manual workflow. After separate approval and promotion, match `main` to the reviewed tree before confirming `DEPLOY`.
+4. Record the request title and watch its matching run. Verify the served SHA at `/api/health`, readiness, authenticated smoke, public privacy, and settled occupancy and both node signals in the approved owner procedure.
+5. If interrupted, reconcile preflight, migration and dispatch state before repeating an action. A successful deployment with pending smoke needs the smoke-only step for the same SHA. Use an approved exact prior ZIP or eligible original-run rerun for application rollback. PostgreSQL recovery is a separate approval and data reconciliation decision.
 
-| Operation | Production effect to consider |
-| --- | --- |
-| Push or merge an application-only change while the old workflow is on `main` | The legacy workflow can deploy automatically. The transition must account for the workflow definition in the actual `main` revision created by the owner. |
-| Rerun a previous successful or failed production workflow | The selected run can redeploy its original code and uses its own workflow revision. Match the exact prior run and artifact against Azure first. |
-| Run a manual workflow on `main` | The legacy definition also has manual dispatch. Confirm that the active workflow is the reviewed guarded version before invoking the release helper. |
-| Run `cloud_release.py migrate` | After matching authorization, it can write PostgreSQL indexes even if application deployment is not yet authorized. |
-| Run `cloud_release.py deploy` or `release` | The matching explicit confirmation can dispatch an Azure deployment. `release` can also request a confirmed migration first. |
-| Push the QA review branch | The reviewed workflow has no push event and production jobs require the `main` ref. This publishes review material for the owner. |
-
-For the authorized transition, review any queued or in-progress legacy production runs, coordinate the maintenance window, and approve the workflow transition and the exact candidate tree together. Confirm the resulting `main` workflow trigger and reviewed tree before dispatch. Use a single release command after those prerequisites are recorded. The QA branch holds the review record, and `development/defense-readiness` holds the consolidated candidate. [Guarded PowerShell procedure](windows-owner-execution.md)
-
-## Resume and rollback
-
-1. **Interrupted before a migration commit.** Rerun the read-only preflight to determine the actual index state. Uncommitted transactional changes roll back when the connection closes. If indexes are pending, investigate the interruption and use the separately confirmed migration. If the migration already committed, the preflight recognizes it.
-2. **Interrupted after a dispatch was attempted.** Find the exact `UG Fitness <candidate SHA> <request ID>` title printed before dispatch was attempted. Inspect the matching run and its deployment result. Resolve any uncertain or multiple matches before retrying. Watch that run to completion and use the smoke-only action after an approved successful deployment.
-3. **Application rollback.** Record the failed deployed revision and run, confirm the last approved artifact against Azure history, and obtain separate owner authorization before redeploying it. Check revision, health, protected access, floor privacy and the two node signals. Additive indexes remain present during an application rollback.
-4. **Database recovery.** Treat an actual restore as its own incident decision. Confirm the restore timestamp and data-loss scope, restore to an authorized isolated target first, and reconcile records before any production recovery. Verify compatibility with the selected application release.
-
-Owner acceptance includes App Service runtime and ZIP build settings, actual access and restore window, any administrator recovery, production smoke, physical test evidence and credential rotation. [Owner checklist](owner-acceptance.md)
+Use the [Windows PowerShell execution and recovery runbook](windows-owner-execution.md) for the actual owner commands and stop conditions.

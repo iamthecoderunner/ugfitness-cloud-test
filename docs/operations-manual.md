@@ -2,21 +2,21 @@
 
 ## Gym staff
 
-1. Open the approved HTTPS staff dashboard. Enter your staff username and password. Use **Sign out** when leaving the workstation. An expired session returns to the sign-in form.
+1. Open the approved HTTPS **UG Control** dashboard. Enter your staff username and password. Use **Sign out** when leaving the workstation. An expired session returns to the sign-in form.
 2. Choose **Members → Add member**. Enter the unique member code, name and applicable dates. Enter contact or notes only for an authorized operational purpose. Search by name or code, then use **Edit** or **Renew**. The start and end dates are inclusive in Philippine time. An inactive account stays inactive until staff enable it.
 3. Choose **Assign card** on the member's row and record the UID shown by the approved reader procedure. For **Replace card**, close any open visit first. An existing active assignment to the same member is safe to confirm again. Resolve a conflicting assignment with management before using that tag.
 4. At entrance, check the recent RFID result. An eligible scan opens a visit. A later scan on the active assigned card closes it, including an already-open member's exit after expiry. Wait past the reader cooldown between intended transitions. For unknown, inactive, expired or ambiguous credentials, check the member and card records before another attempt. Refer the person to the front desk when the display requests it.
 5. Choose **Walk-ins**. Register a reusable temporary UID if needed. Enter the walk-in's details and select an available card. Give the card to the guest for entry and collect it at exit. A checkout returns the card to the available pool. To cancel an unused assignment, use **Release** on the matching card and walk-in, then enter the reason in the confirmation. The staff list may have refreshed while a dialog was open.
-6. Choose **Monitoring**. Compare estimated occupancy with the current-occupant table and recent activity. Check the refresh times, temperature in °C, relative humidity in %, sample age, history charts and IoT last-seen values. Use **Refresh data** after investigating stale or unavailable values.
-7. Review each open alert with the latest sensor sample and device status. Acknowledge it after review. The alert action records staff acknowledgement. Management can adjust crowd bands and review the audit trail under approved operational policy.
+6. Choose **Monitoring**. Compare estimated occupancy with the current-occupant table and recent activity. Check the refresh times, temperature in °C, relative humidity in %, sample age, history and IoT last-seen values. Choose a history range and open **View recorded intervals** to examine the observed averages in Philippine time. Use **Refresh data** after investigating stale or unavailable values.
+7. Review each open alert with the latest sensor sample and device status. Acknowledge it after review. The alert action records staff acknowledgement. Management can open **Settings** from the navigation to adjust approved crowd bands and use the protected audit API to review recent audit entries.
 8. Use **Manual checkout** on the affected open visit only after confirming the person has left. Enter an accurate reason and confirm. Check that the visit closes once and that an assigned temporary card returns to the available pool. Route any inconsistent state to the administrator.
 
-Keep member names, UID values, contact details and audit records in authorized staff systems. Public screens show aggregate facility status and generic entrance feedback. [Interface and data definitions](system-reference.md)
+Keep member names, UID values, contact details and audit records in authorized staff systems. Open **UG Live** from the floor link on the gym TV and keep the public aggregate view on that screen. It shows estimated occupancy, comfort, connection and generic entrance feedback. [Interface and data definitions](system-reference.md)
 
 ## Gym members using Android
 
-1. Install the owner-issued Android build from the approved distribution channel. Confirm the version and fingerprint supplied by the owner. The verified test build uses package `ph.ugfitness.monitor` and supports Android API 24 and later. [Android build and signing guide](../flutter_monitor/README.md)
-2. Open **UG Fitness Monitor**. The **Gym floor** view shows estimated occupancy from recorded open visits, the Low, Moderate or High crowd advisory, temperature in °C and relative humidity in %. Crowd bands are operational thresholds set by authorized management.
+1. Install the owner-issued Android build from the approved distribution channel. Confirm version, checksum and signer. The verified Patch 05 review APK uses package `ph.ugfitness.monitor`, supports ARM64 and requires Android API 24 or later. [Android build and signing guide](../flutter_monitor/README.md)
+2. Open **UG Monitor**. The **Gym floor** view shows estimated occupancy from recorded open visits, the Low, Moderate or High crowd advisory, temperature in °C and relative humidity in %. Crowd bands are operational thresholds set by authorized management.
 3. Check the connection label and sample age separately. A successful connection can display an older sensor sample. A stale-data label means a prior snapshot is still visible. Use the refresh button or pull down to request a new reading. Verify the phone's connection and resume the app after reconnecting.
 4. Staff may use the account icon to sign in for node status and the logout icon to return to the member view. Member monitoring requires no staff account.
 
@@ -32,7 +32,7 @@ Keep member names, UID values, contact details and audit records in authorized s
 
 - Inventory the two installed ESP32 builds and protect their private headers. RFID-01 uses MFRC522 SPI with SCK 18, MISO 19, MOSI 23, SS 5 and RST 22. COMFORT-01 uses SHT31 at I²C address 0x44 with SDA 21 and SCL 22. Use the wiring and voltage approved for the exact boards. The sketches depend on the ESP32 Arduino core, WiFiManager, MFRC522 and Adafruit SHT31 support.
 - During an approved preparation window, follow the Windows firmware guide to provision local private headers and per-board setup-password files. The provisioner checks the approved CA fingerprint, and HTTPS on both boards waits for NTP synchronization. [Windows firmware guide](../firmware/README.md)
-- Treat a reported device key exposure as an open incident. Scope the affected nodes, inspect authorized activity, coordinate a shared replacement on both boards and Azure, and verify new readings, heartbeat and retired-key denial through the incident procedure. Track approval, change time, expected interruption and recovery privately. Preserve the credential rotation and application rollback decisions separately. [Rotation and security guide](security-review.md)
+- Keep the reported working replacement configuration for Patch 05. Confirm the incident retirement evidence and review authorized activity. If a future cutover is required, coordinate both nodes and Azure in a separately approved window. Record approval, change time, interruption and recovery privately. [Rotation and security guide](security-review.md)
 
 ### Troubleshooting and maintenance
 

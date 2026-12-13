@@ -21,6 +21,12 @@ Run the commands inside `flutter_monitor`. The ARM64 debug APK output is `build/
 
 The default HTTPS target is the existing Azure application. For authorized isolated testing pass `--dart-define=UG_API_URL=https://YOUR_TEST_HOST` to `flutter run` or `flutter build`. Use a certificate trusted by the Android device. The member screen handles the earlier floor response while the candidate supplies a remote response without entrance feedback and with precise sample age.
 
+## Patch 05 verified review APK
+
+The integrated build `ug-monitor-patch05-arm64-debug.apk` uses source revision `7b9c7d33a8b33f989038d95abd3e6173c6c23df1` and SHA-256 `3c3d1cf90de620c51e56b2762e35338245ad5bb328822121ed199e415f87b3da`. Build Tools 36.0.0 verified Android Debug v2 signing for `ph.ugfitness.monitor`, label **UG Monitor**, version 1.0.0 (2001), ARM64, minimum API 24 and target API 36. Manifest inspection confirmed Internet access and the existing signature-protected receiver permission. Cleartext traffic and application backup are disabled. The archive integrity and checks of the 138 entries and bundled Dart input passed.
+
+The offline compilation used cached dependencies, an isolated staging directory, and the same Flutter, Gradle and NDK pins described above. The split version code reports the review build. Plan the approved version code, signing key and target ABI coverage separately for distribution. The launcher icon and dark splash use the proposed UG Monitor treatment. [Integrated evidence and owner acceptance](../docs/release-candidate.md)
+
 ## Patch 04 verification
 
 Flutter analysis completed with no issues and all 11 API and widget tests passed. The tests cover aggregate member privacy, staff access and expiry, network recovery, foreground refresh, large type on a 320 dp screen, and 48 dp touch targets. The before-and-after screenshots were rendered with Flutter at 390 × 915 dp with synthetic responses. Device installation and TalkBack checks are owner acceptance steps. [Development status](../DEVELOPMENT_STATUS.md)
