@@ -1,5 +1,25 @@
 # UG Fitness development
 
+## Required Git identity check
+
+Apply this rule in both UG Fitness repositories, including temporary clones and checkouts in newly created Cloud workspaces. From each repository root, set the repository-local identity before creating commits:
+
+```sh
+git config --local --replace-all user.name "Gio Malcolm P. Ilas"
+git config --local --replace-all user.email "144456169+iamthecoderunner@users.noreply.github.com"
+```
+
+GitHub verified this no-reply address for `iamthecoderunner`.
+
+Immediately before every commit, run both checks from the same checkout and shell you will use to commit:
+
+```sh
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+```
+
+Both lines must begin with `Gio Malcolm P. Ilas <144456169+iamthecoderunner@users.noreply.github.com>` followed by Git’s timestamp and time zone. If either command fails or either identity differs, stop before committing. Correct the repository settings or any author or committer overrides, then run both checks again.
+
 Complete and verify the IoT-based facility monitoring and member verification capstone for Underground Fitness Gym. Preserve the Flask and PostgreSQL backend, the staff dashboard, the privacy-limited floor display, both ESP32 nodes and the Flutter Android monitor. Azure App Service and PostgreSQL host production. Use isolated services for development and synthetic testing.
 
 Use `development/defense-readiness` for this release candidate. Preserve repository history, commit verified increments and update `DEVELOPMENT_STATUS.md` at each checkpoint. Prefer additive database changes, consistent transactions and backwards-compatible device and API contracts. Verify through normal application entry points. Use real isolated PostgreSQL for transactional behavior and a rendered browser for interface verification where available.
