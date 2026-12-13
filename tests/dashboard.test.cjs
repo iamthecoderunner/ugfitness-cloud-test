@@ -126,7 +126,68 @@ test("dashboard renders empty states, actual measurements and two responsive his
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.equal(await page.locator("#temperatureChart").evaluate(canvas => canvas.width > 120), true);
+  const moderateLines = await page.locator("#thresholds .MODERATE span").evaluate(label => {
+    const text = document.createRange();
+    text.selectNodeContents(label);
+    return text.getClientRects().length;
+  });
+  assert.equal(moderateLines, 1);
   await evidence(page, "dashboard-mobile.png");
+  await page.setViewportSize({width: 320, height: 775});
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await page.waitForFunction(() => document.querySelector("#temperatureChart").getContext("2d").font.startsWith("24px "));
+  assert.equal(await page.locator("#environmentHistory").evaluate(card => card.scrollWidth <= card.clientWidth), true);
+});
+
+test("history separates missing intervals and exposes exactly the observed averages", async t => {
+  const page = await signedIn(t);
+  const minute = 60_000;
+  const origin = Math.floor(Date.now() / minute) * minute - 30 * minute;
+  const readings = [0, 1, 3].map((offset, index) => ({
+    recorded_at: new Date(origin + offset * minute).toISOString(),
+    temperature_c: 25 + index,
+    humidity: 65 + index,
+  }));
+  await page.route("**/api/comfort/history?**", route => {
+    const query = new URL(route.request().url()).searchParams;
+    return query.get("hours") === "1"
+      ? route.fulfill({json: {status: "ok", readings}})
+      : route.continue();
+  });
+  await page.getByLabel("Time range").selectOption("1");
+  await waitText(page, "#temperatureSummary", "Range 25.0–27.0 °C");
+  await waitText(page, "#historyCoverage", "3 observed intervals");
+  assert.match(await page.locator("#historyCoverage").textContent(), /\d+ without samples/);
+  const path = await page.locator("#temperatureChart").evaluate(canvas => {
+    const context = canvas.getContext("2d");
+    const moves = [];
+    const {moveTo, lineTo} = context;
+    context.moveTo = function (x, y) {
+      if (this.lineWidth === 2) moves.push(["move", x]);
+      return moveTo.call(this, x, y);
+    };
+    context.lineTo = function (x, y) {
+      if (this.lineWidth === 2) moves.push(["line", x]);
+      return lineTo.call(this, x, y);
+    };
+    try {
+      drawCharts();
+    } finally {
+      context.moveTo = moveTo;
+      context.lineTo = lineTo;
+    }
+    return moves;
+  });
+  assert.deepEqual(path.map(([command]) => command), ["move", "line", "move"]);
+  const [first, second, third] = path.map(([, x]) => x);
+  assert.ok(Math.abs((third - second) - 2 * (second - first)) < 0.01);
+  await page.getByText("View recorded intervals", {exact: true}).press("Enter");
+  assert.equal(await page.getByRole("region", {name: "Recorded environmental intervals"}).isVisible(), true);
+  assert.equal(await page.locator("#historyRows tr").count(), 3);
+  assert.match(await page.locator("#historyRows tr").first().innerText(), /27\.0\s+67\.0/);
+  await page.getByRole("button", {name: "Sign out", exact: true}).click();
+  await page.getByRole("heading", {name: "Staff sign in"}).waitFor();
+  assert.equal(await page.locator("#historyRows").getByText("27.0").count(), 0);
 });
 
 test("staff forms register, edit, renew, filter and assign member and walk-in cards", async t => {
@@ -179,6 +240,9 @@ test("advisory fields follow polling and preserve unsaved edits", async t => {
   await page.waitForFunction(() => document.querySelector("#bandLow").value !== "");
   assert.equal((await update(2, 7)).status(), 200);
   await waitText(page, "#thresholds", "Low ≤ 2");
+  assert.match(await page.locator("#thresholds [aria-current='true']").textContent(), /^Low ≤ 2$/);
+  assert.match(await page.locator("#thresholds .MODERATE").textContent(), /^Moderate 3–7$/);
+  assert.match(await page.locator("#thresholds .HIGH").textContent(), /^High ≥ 8$/);
   assert.equal(await page.locator("#bandLow").inputValue(), "2");
   await page.locator("#bandLow").fill("3");
   try {
@@ -267,10 +331,13 @@ test("public floor renders aggregate data and generic feedback through a connect
   const assignment = await staff.request.post("/api/members/" + (await fixture.json()).id + "/assign-rfid",
     {headers, data: {uid: "FA:CE:22:04"}});
   assert.equal(assignment.status(), 200);
+  assert.equal((await device(staff, "/api/comfort-reading", {
+    node_code: "COMFORT-01", temperature_c: 27.4, humidity: 63,
+  })).status(), 201);
   const scan = await device(staff, "/api/rfid-scan", {node_code: "RFID-01", uid: "FA:CE:22:04"});
   const {occupancy} = await scan.json();
   assert.ok(occupancy >= 1);
-  const board = await browser.newPage({baseURL});
+  const board = await browser.newPage({baseURL, viewport: {width: 1920, height: 1080}});
   t.after(async () => {
     await board.unrouteAll({behavior: "ignoreErrors"});
     await board.close();
@@ -278,16 +345,25 @@ test("public floor renders aggregate data and generic feedback through a connect
   let reject = false;
   await board.route("**/api/floor", route => reject ? route.abort("failed") : route.continue());
   await board.goto("/floor");
+  await board.getByRole("heading", {name: "UG Live"}).waitFor();
   await waitText(board, "#people", String(occupancy));
   await waitText(board, "#scan", "Check-in recorded");
+  await waitText(board, "#temp", "27.4");
+  await waitText(board, "#humidity", "63");
+  await waitText(board, "#connection", "Live feed");
+  assert.equal(await board.evaluate(() => document.documentElement.scrollHeight === innerHeight), true);
   assert.equal(await board.getByText("Synthetic Private Floor Member").count(), 0);
   assert.equal((await board.request.get("/api/dashboard/live")).status(), 401);
   reject = true;
   await waitText(board, "#sync", "Data stale");
+  await waitText(board, "#connection", "Feed interrupted");
+  await waitText(board, "#reading", "Showing the last received sample");
   assert.equal(await board.locator("#people").textContent(), String(occupancy));
   const restored = performance.now();
   reject = false;
   await waitText(board, "#sync", "Updated");
   t.diagnostic("Floor recovery after route restore: " + Math.round(performance.now() - restored) + " ms");
   await evidence(board, "floor-display.png");
+  await board.setViewportSize({width: 390, height: 844});
+  assert.equal(await board.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });

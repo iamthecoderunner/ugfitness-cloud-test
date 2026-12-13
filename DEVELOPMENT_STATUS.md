@@ -1,5 +1,19 @@
 # UG Fitness development checkpoint
 
+## Patch 05 integrated defense candidate
+
+- `release/integrated-defense-candidate` integrates Patch 03 at `22c7d68292ea001b1f6253a8a218c6e867c44344` and Patch 04 at `e7967f7e9bf91027b7e7db228c3c7201873a041d`. Their shared baseline `6a76bc758f792a66716bb169f9876b05bdd88ff4` has the same tree as owner-reported production release `3343ac275e4261a7c14548ea0715973ae3d5355d`.
+- Patch 03 and Patch 04 changed 11 and 27 files respectively. The merge preserves both parents and reconciles their checkpoint notes in this file.
+- The owner reports private secure provisioning and uploads on both ESP32 nodes. RFID-01 returned HTTP 200 for two reported heartbeats and COMFORT-01 reported an accepted sample of 26.61 °C and 46.98% RH. Physical reliability, sensor accuracy, authorization and academic evaluation require separate acceptance evidence.
+
+## Patch 04 product identity review
+
+- `design/ugfitness-product-identity` starts from verified `main` at `6a76bc758f792a66716bb169f9876b05bdd88ff4`. Its starting tree matches the deployed release `3343ac275e4261a7c14548ea0715973ae3d5355d`. The owner reports 24 passed production smoke checks and one intentionally skipped heartbeat check at that deployed release.
+- Three rendered design directions informed the Industrial Performance direction. UG Control, UG Live and UG Monitor share the proposed near-black and lime identity. Browser history uses recorded interval averages with visible gaps and a table alternative. The advisory uses the current management-configured bands for estimated occupancy.
+- Deployment packaging includes the two new stylesheets and continues to build the prior revision. Patch 03 firmware remains available separately at `22c7d68292ea001b1f6253a8a218c6e867c44344`. The owner reports authenticated transmissions from both updated devices and ongoing physical acceptance.
+- Candidate code at `1179e6ac5f3d57fdaed9e8f5ed5730fb96e1c621` passed 54 Python tests, seven Chromium scenarios and 26 isolated HTTPS smoke checks. Flutter analysis and all 11 tests passed. The verified UG Monitor ARM64 APK uses Android Debug signing and has SHA-256 `60aaf1b53213618e851874676522be33a2252cdeaaabd6a4aa028349a8382b2f`. [Draft PR #2](https://github.com/iamthecoderunner/ugfitness-cloud-test/pull/2)
+- See the design evaluation, actual verification and owner acceptance gates. [Design and tokens](docs/patch04-design.md) · [Verification and limitations](docs/patch04-verification.md) · [Owner checklist](docs/patch04-owner-review.md)
+
 ## Patch 03 ESP32 review checkpoint
 
 - `fix/rfid-heartbeat` starts at verified `main` commit `6a76bc758f792a66716bb169f9876b05bdd88ff4`, whose tree matches the deployed `3343ac275e4261a7c14548ea0715973ae3d5355d`. The owner reports 24 passed production checks, zero failed and one device-heartbeat check intentionally skipped.

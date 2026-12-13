@@ -2,6 +2,7 @@ from contextlib import nullcontext, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import cloud_release as release
-from package_release import DEPLOYMENT_FILES, package_release
+from package_release import deployment_files, package_release
 from release_schema import ReleaseError, apply_migration, check_database
 from tests.postgres_fixture import PostgreSQLTest, backend
 
@@ -90,7 +91,11 @@ class ArtifactTests(unittest.TestCase):
             package_release(sha, archive_path)
             with ZipFile(archive_path) as archive:
                 files = {entry.filename for entry in archive.infolist() if not entry.is_dir()}
-                self.assertEqual(files, set(DEPLOYMENT_FILES) | {"release_revision.txt"})
+                self.assertEqual(files, set(deployment_files(sha)) | {"release_revision.txt"})
+                for template in ("templates/dashboard.html", "templates/floor.html"):
+                    markup = archive.read(template).decode()
+                    for name in re.findall(r"url_for\(['\"]static['\"],\s*filename=['\"]([^'\"]+)['\"]\)", markup):
+                        self.assertIn(f"static/{name}", files)
                 self.assertEqual(archive.read("release_revision.txt").decode().strip(), sha)
                 self.assertIsNone(archive.testzip())
             with self.assertRaises(FileExistsError):
