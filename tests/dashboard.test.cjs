@@ -61,7 +61,7 @@ async function signedIn(t, username = "staff", viewport = {width: 1350, height: 
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password", {exact: true}).fill(password);
   await page.getByRole("button", {name: "Sign in", exact: true}).click();
-  await page.getByRole("heading", {name: "Facility overview"}).waitFor();
+  await page.getByRole("heading", {name: "Gym Overview"}).waitFor();
   return page;
 }
 
@@ -150,16 +150,21 @@ test("facility summaries stay visible and retained sensor values carry a stale l
       temperature_c: 26.7, temperature_f: 80.06, humidity: 61,
       recorded_at: new Date(Date.now() - (oldSample ? 120_000 : 1000)).toISOString(),
     }),
-    "/api/nodes": () => ({nodes: ["ONLINE", "STALE", "OFFLINE", "DISABLED"].map((node_status, index) => ({
-      node_code: `FIXTURE-${index + 1}`, node_status, location: "Synthetic location", last_seen_at: null,
-    }))}),
+    "/api/nodes": () => ({nodes: [
+      {node_code: "RFID-01", node_type: "RFID", node_status: "ONLINE", location: "Entrance",
+        last_seen_at: new Date(Date.now() - 20_000).toISOString()},
+      {node_code: "COMFORT-01", node_type: "COMFORT", node_status: "STALE", location: "Training floor",
+        last_seen_at: new Date(Date.now() - 120_000).toISOString()},
+      {node_code: "RFID-02", node_type: "RFID", node_status: "OFFLINE"},
+      {node_code: "RFID-03", node_type: "RFID", node_status: "DISABLED"},
+    ]}),
     "/api/alerts": () => ({alerts: [{id: 101, severity: "CRITICAL", message: "Synthetic alert", created_at: new Date().toISOString()}]}),
   };
   for (const [path, response] of Object.entries(responses)) {
     await page.route(`**${path}`, route => interrupted ? route.abort("failed") : route.fulfill({json: response()}));
   }
   const refresh = page.getByRole("button", {name: "Refresh data"});
-  const stale = page.locator(".metric-reading .reading-stale:visible");
+  const stale = page.locator(".conditions-card .reading-stale:visible");
   await refresh.click();
   await waitText(page, "#deviceSummary", "1 of 3 online");
   await waitText(page, "#alertSummary", "1 open · 1 critical");
@@ -171,15 +176,24 @@ test("facility summaries stay visible and retained sensor values carry a stale l
     return bounds.top >= 0 && bounds.bottom <= innerHeight;
   }));
   assert.equal(withinViewport, true);
-  await page.getByRole("link", {name: /IoT health/}).press("Enter");
+  await page.getByRole("link", {name: /Device Status/}).press("Enter");
   await page.waitForFunction(() => document.activeElement?.id === "nodesHeading");
+  const reader = page.getByRole("row", {name: /RFID-01/});
+  assert.match(await reader.innerText(), /Membership Card Reader/);
+  assert.match(await reader.locator("time").innerText(), /\d+ sec ago/);
+  assert.match(await reader.locator("time").getAttribute("title"), / PHT$/);
+  const sensor = page.getByRole("row", {name: /COMFORT-01/});
+  assert.match(await sensor.innerText(), /Environment Sensor/);
+  assert.match(await sensor.locator("time").innerText(), /\d+ min ago/);
 
   interrupted = true;
   await refresh.click();
   await waitText(page, "#deviceSummary", "Unavailable");
   await waitText(page, "#alertSummary", "Unavailable");
-  await waitText(page, "#readingAt", "Stale sample");
-  assert.equal(await stale.count(), 2);
+  await waitText(page, "#readingAt", "Last reported sample");
+  assert.deepEqual(await stale.allTextContents(), ["Last reported", "Last reported"]);
+  await waitText(page, "#deviceStatusNote", "Showing last reported device status");
+  assert.equal(await reader.count(), 1);
   assert.equal(await page.locator("#tempC").textContent(), "26.7 °C");
   assert.equal(await page.locator("#humidity").textContent(), "61.0 %");
 
@@ -188,6 +202,7 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   await waitText(page, "#deviceSummary", "1 of 3 online");
   await waitText(page, "#readingAt", "Sample ·");
   assert.equal(await stale.count(), 0);
+  assert.equal(await page.locator("#deviceStatusNote").textContent(), "");
   oldSample = true;
   await refresh.click();
   await waitText(page, "#readingAt", "Stale sample");
@@ -315,7 +330,7 @@ test("staff forms register, edit, renew, filter and assign member and walk-in ca
   await waitText(page, "#memberListStatus", "No members");
   await page.locator("#memberFilter").selectOption("ACTIVE");
   await page.getByRole("button", {name: "Assign card", exact: true}).click();
-  await page.getByLabel("Permanent RFID UID").fill("FA:CE:22:01");
+  await page.getByLabel("Membership card UID").fill("FA:CE:22:01");
   await page.locator("#saveMemberCard").click();
   await waitText(page, "#membersBody", "FA:CE:22:01");
 
@@ -404,7 +419,9 @@ test("polling serializes delayed reads, recovers from network failure and clears
   await waitText(page, "#occupancy", "0");
   assert.equal((await (await page.request.get("/api/floor")).json()).people, 0);
   rejected = true;
-  await waitText(page, "#sync li.unavailable", "Stale since");
+  await waitText(page, "#sync li.unavailable", "Last reported");
+  await waitText(page, "#occupancyContext", "Last reported count");
+  assert.equal(await page.locator("#crowdRetained").isVisible(), true);
   assert.equal(await page.locator("#occupancy").textContent(), "0");
   const restored = performance.now();
   rejected = false;
@@ -415,7 +432,7 @@ test("polling serializes delayed reads, recovers from network failure and clears
   await page.waitForTimeout(3200);
   assert.equal(calls, pausedCalls);
   await page.context().clearCookies();
-  await page.getByRole("button", {name: "Monitoring", exact: true}).click();
+  await page.getByRole("button", {name: "Gym Overview", exact: true}).click();
   await page.getByRole("heading", {name: "Staff sign in"}).waitFor();
   await waitText(page, "#loginError", "session has ended");
   assert.equal(await page.locator("#membersBody").textContent(), "");
@@ -447,25 +464,31 @@ test("public floor renders aggregate data and generic feedback through a connect
   let reject = false;
   await board.route("**/api/floor", route => reject ? route.abort("failed") : route.continue());
   await board.goto("/floor");
-  await board.getByRole("heading", {name: "UG Live"}).waitFor();
+  await board.getByRole("heading", {name: "Gym Overview"}).waitFor();
+  assert.equal(await board.getByRole("heading", {name: "Membership Card Reader"}).count(), 1);
+  assert.equal(await board.getByRole("heading", {name: "Indoor Conditions"}).count(), 1);
   await waitText(board, "#people", String(occupancy));
   await waitText(board, "#scan", "Check-in recorded");
   await waitText(board, "#temp", "27.4");
   await waitText(board, "#humidity", "63");
-  await waitText(board, "#connection", "Live feed");
+  await waitText(board, "#connection", "Live updates");
   assert.equal(await board.evaluate(() => document.documentElement.scrollHeight === innerHeight), true);
   assert.equal(await board.getByText("Synthetic Private Floor Member").count(), 0);
   assert.equal((await board.request.get("/api/dashboard/live")).status(), 401);
   reject = true;
-  await waitText(board, "#sync", "Data stale");
-  await waitText(board, "#connection", "Feed interrupted");
-  await waitText(board, "#reading", "Showing the last received sample");
+  await waitText(board, "#sync", "Last reported");
+  await waitText(board, "#connection", "Connection interrupted");
+  await waitText(board, "#reading", "Last reported readings");
+  await waitText(board, "#occupancyNote", "Last reported count");
   assert.equal(await board.locator("#people").textContent(), String(occupancy));
   const restored = performance.now();
   reject = false;
   await waitText(board, "#sync", "Updated");
+  await waitText(board, "#occupancyNote", "People inside");
   t.diagnostic("Floor recovery after route restore: " + Math.round(performance.now() - restored) + " ms");
   await evidence(board, "floor-display.png");
+  await board.setViewportSize({width: 1280, height: 720});
+  assert.equal(await board.evaluate(() => document.documentElement.scrollHeight === innerHeight), true);
   await board.setViewportSize({width: 390, height: 844});
   assert.equal(await board.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });

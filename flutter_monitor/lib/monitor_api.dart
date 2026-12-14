@@ -21,19 +21,27 @@ final class StaffSession {
 }
 
 final class DeviceStatus {
-  const DeviceStatus(this.code, this.location, this.status, this.lastSeen);
+  const DeviceStatus(
+    this.code,
+    this.location,
+    this.status,
+    this.lastSeen, {
+    this.nodeType,
+  });
 
   factory DeviceStatus.fromJson(Map<String, dynamic> json) => DeviceStatus(
     json['node_code'] as String,
     json['location'] as String? ?? '',
     json['node_status'] as String,
     DateTime.tryParse(json['last_seen_at'] as String? ?? ''),
+    nodeType: json['node_type'] is String ? json['node_type'] as String : null,
   );
 
   final String code;
   final String location;
   final String status;
   final DateTime? lastSeen;
+  final String? nodeType;
 }
 
 final class FacilitySnapshot {

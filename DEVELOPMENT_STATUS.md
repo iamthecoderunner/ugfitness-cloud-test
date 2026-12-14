@@ -1,5 +1,11 @@
 # UG Fitness development checkpoint
 
+## Patch 05B terminology and layout review
+
+- `fix/patch05b-user-facing-terminology` starts at `9366ba8`. Staff Dashboard summarizes reporting devices and occupancy, with relative last-seen times and explicit labels for retained values. The public floor and Android member views give occupancy, Crowd Level and Indoor Conditions more prominence. UG Monitor shows Staff sign in on the member screen.
+- The isolated review passed 56 Python tests, nine Chromium scenarios and 12 Flutter tests with clean analysis. Six browser views reported zero axe violations and zero incomplete checks. The TV layout fit 1280 × 720, and the staff view reflowed at 320 CSS px with 200% text. The paired web and Android captures use synthetic data.
+- The Defense administrator display-name procedure was rehearsed against an isolated database, including a stale row version, exact account matching and audit entry creation. [Display-name procedure](docs/defense-admin-display-name.md)
+
 ## Patch 05A visual review
 
 - `fix/patch05a-visual-refinement` starts at `9cd72d2`. The Industrial Performance overview places IoT health and open alerts above the fold at 1280 × 720 and 390 × 844. Staff tables show denser rows and preserve labeled controls. UG Control and UG Monitor mark retained sensor readings beside the values, and UG Monitor gives the current crowd advisory a clearer visual hierarchy.

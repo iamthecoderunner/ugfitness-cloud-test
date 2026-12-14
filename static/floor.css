@@ -89,6 +89,9 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+#sync:empty, .floor-sample:empty { display: none; }
+[data-connection="stale"] #occupancyNote, [data-sample-state="stale"] .floor-sample { color: var(--ug-warning); }
+
 .floor-board {
   display: grid;
   grid-template-columns: minmax(0, 1.37fr) minmax(0, 1fr);
@@ -180,6 +183,14 @@ body {
   font-size: clamp(3rem, 5.2vw, 6.3rem);
   letter-spacing: -.06em;
 }
+
+#people[data-empty="true"], .floor-measurement dd strong[data-empty="true"] {
+  color: var(--ug-muted);
+  font: 700 clamp(1.15rem, 2vw, 2rem)/1.2 var(--ug-font-body);
+  letter-spacing: 0;
+}
+
+[data-empty="true"] + .reading-unit { display: none; }
 
 .floor-temperature dd { color: var(--ug-temperature); }
 .floor-humidity dd { color: var(--ug-humidity); }

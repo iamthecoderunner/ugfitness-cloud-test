@@ -5,11 +5,10 @@ const timeZone = "Asia/Manila";
 const dateTime = new Intl.DateTimeFormat("en-PH", {
   timeZone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
-const timeOnly = new Intl.DateTimeFormat("en-PH", {timeZone, timeStyle: "medium"});
-const fmt = value => value ? dateTime.format(new Date(value)) : "—";
+const fmt = value => value ? dateTime.format(new Date(value)) : "Not recorded";
 const groups = {
-  live: {label: "Transactions", interval: 3000, run: refreshLive},
-  facility: {label: "Facility", interval: 15000, run: refreshFacility},
+  live: {label: "Visits", interval: 3000, run: refreshLive},
+  facility: {label: "Gym data", interval: 15000, run: refreshFacility},
   history: {label: "History", interval: 60000, run: refreshHistory},
 };
 const historyBuckets = {1: 1, 6: 5, 24: 15, 168: 60};
@@ -23,6 +22,37 @@ let historyState = "waiting";
 let sampleTime = null;
 let sampleRefreshFailed = false;
 let bandsDirty = false;
+
+function ageLabel(value) {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (!Number.isFinite(seconds)) return "Update time unavailable";
+  if (seconds < 10) return "just now";
+  if (seconds < 60) return `${seconds} sec ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hr ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
+
+function setMetric(id, value, missingText) {
+  const element = $(id);
+  element.textContent = value ?? missingText;
+  element.dataset.missing = String(value == null);
+}
+
+function resetMetrics() {
+  setMetric("occupancy", null, "Checking count");
+  setMetric("tempC", null, "Checking sensor");
+  setMetric("humidity", null, "Checking sensor");
+  $("occupancyContext").textContent = "People checked in";
+  $("crowd").textContent = "Checking level";
+  $("crowd").className = "badge";
+  $("crowdRetained").hidden = true;
+  $("tempF").textContent = "";
+  $("readingAt").textContent = "";
+  $("readingAt").removeAttribute("title");
+  $("readingAt").classList.remove("stale-reading");
+  for (const indicator of document.querySelectorAll(".conditions-card .reading-stale")) indicator.hidden = true;
+}
 
 function renderRows(id, rows, emptyMessage = "No records") {
   const body = $(id);
@@ -109,7 +139,7 @@ function showLogin(message = "") {
     }
     for (const table of ["membersBody", "tempCardsBody", "walkinsBody", "occupantsBody",
                          "activityBody", "nodesBody", "alertBody"]) $(table).replaceChildren();
-    for (const id of ["checkoutNotice", "alertStatus", "bandStatus", "memberNotice", "tempNotice",
+    for (const id of ["checkoutNotice", "alertStatus", "deviceStatusNote", "bandStatus", "memberNotice", "tempNotice",
                       "walkinNotice", "sessionNotice", "reasonHelp", "cardHelp", "inactivateHelp", "memberListStatus",
                       "walkinListStatus"]) $(id).textContent = "";
     for (const id of ["cardDialog", "reasonDialog", "inactivateDialog"]) $(id).close();
@@ -128,8 +158,9 @@ function showLogin(message = "") {
     $("historyTable").open = false;
     renderHistory();
     $("historyFreshness").textContent = "";
-    renderFeedSummary("deviceSummary", "Waiting for devices");
-    renderFeedSummary("alertSummary", "Waiting for alerts");
+    resetMetrics();
+    renderFeedSummary("deviceSummary", "Checking devices");
+    renderFeedSummary("alertSummary", "Checking alerts");
     $("thresholds").replaceChildren();
     delete $("thresholds").dataset.bands;
   }
@@ -157,13 +188,10 @@ function showApp(user, token) {
   $("accountBar").classList.remove("hidden");
   $("skipDashboard").classList.remove("hidden");
   $("password").value = "";
-  $("who").textContent = user.full_name + " · " + user.role;
-  for (const id of ["occupancy", "tempC", "humidity", "crowd"]) $(id).textContent = "—";
-  $("crowd").className = "badge";
-  $("tempF").textContent = "";
-  $("historyNote").textContent = "Waiting for history";
-  $("readingAt").classList.remove("stale-reading");
-  $("readingAt").textContent = "Waiting for a sensor reading";
+  const roleLabels = {ADMIN: "Administrator", MANAGEMENT: "Management", STAFF: "Staff"};
+  $("who").textContent = user.full_name + " · " + (roleLabels[user.role] ?? "Staff");
+  resetMetrics();
+  $("historyNote").textContent = "Checking recorded samples";
   for (const id of ["occupantsBody", "activityBody", "nodesBody", "alertBody"]) renderRows(id, [], "Loading…");
   selectView("monitor");
 }
@@ -238,18 +266,18 @@ function renderConsoleStatus() {
   const feeds = Object.values(groups);
   const failed = feeds.filter(group => group.failed);
   let state = "waiting";
-  let label = "Waiting for feeds";
+  let label = "Connecting to gym data";
   if (!canPoll()) {
     label = "Monitoring paused";
   } else if (failed.some(group => !group.lastSuccess)) {
     state = "offline";
-    label = "Feed unavailable";
+    label = "Some updates unavailable";
   } else if (failed.length) {
     state = "stale";
-    label = "Feed data stale";
+    label = "Showing last reported data";
   } else if (feeds.every(group => group.lastSuccess)) {
     state = "fresh";
-    label = "Feeds synchronized";
+    label = "Gym data up to date";
   }
   const status = $("consoleStatus");
   status.dataset.state = state;
@@ -260,19 +288,35 @@ function renderSync() {
   renderConsoleStatus();
   $("sync").replaceChildren(...Object.values(groups).map(group => {
     const item = document.createElement("li");
-    const stamp = group.lastSuccess ? timeOnly.format(group.lastSuccess) + " PHT" : "";
+    const stamp = group.lastSuccess ? ageLabel(group.lastSuccess) : "";
+    if (group.lastSuccess) item.title = fmt(group.lastSuccess) + " PHT";
     item.classList.toggle("unavailable", Boolean(group.failed));
     item.textContent = group.label + " · " + (
-      group.failed ? stamp ? "Stale since " + stamp : "Unavailable" : stamp ? "Updated " + stamp : "Waiting"
+      group.failed ? stamp ? "Last reported " + stamp : "Unavailable" : stamp ? "Updated " + stamp : "Checking"
     );
     return item;
   }));
+  const liveRetained = groups.live.failed && Boolean(groups.live.lastSuccess);
+  $("occupancyContext").textContent = liveRetained ? "Last reported count" : "People checked in";
+  $("crowdRetained").hidden = !liveRetained;
+  if (groups.live.failed && !groups.live.lastSuccess) {
+    setMetric("occupancy", null, "Count unavailable");
+    $("crowd").textContent = "Level unavailable";
+  }
   const stale = Boolean(sampleTime && (sampleRefreshFailed || Date.now() - Date.parse(sampleTime) > 60_000));
   $("readingAt").classList.toggle("stale-reading", stale);
-  for (const indicator of document.querySelectorAll(".reading-stale")) indicator.hidden = !stale;
-  if (sampleTime) {
-    $("readingAt").textContent = (stale ? "Stale sample · " : "Sample · ") + fmt(sampleTime) + " PHT";
+  for (const indicator of document.querySelectorAll(".conditions-card .reading-stale")) {
+    indicator.hidden = !stale;
+    indicator.textContent = sampleRefreshFailed ? "Last reported" : "Stale";
   }
+  if (sampleTime) {
+    const label = sampleRefreshFailed ? "Last reported sample" : stale ? "Stale sample" : "Sample";
+    $("readingAt").textContent = `${label} · ${ageLabel(sampleTime)}`;
+    $("readingAt").title = fmt(sampleTime) + " PHT";
+  } else {
+    $("readingAt").removeAttribute("title");
+  }
+  for (const timestamp of $("nodesBody").querySelectorAll("time")) timestamp.textContent = ageLabel(timestamp.dateTime);
   const freshness = $("readingAt").textContent;
   if ($("historyFreshness").textContent !== freshness) $("historyFreshness").textContent = freshness;
   $("historyFreshness").classList.toggle("stale-reading", stale);
@@ -359,7 +403,7 @@ function renderCrowdBands({low_max: low, moderate_max: moderate}, status) {
 async function refreshLive(current) {
   const snapshot = await api("/api/dashboard/live");
   if (!current()) return;
-  $("occupancy").textContent = snapshot.occupancy;
+  setMetric("occupancy", snapshot.occupancy, "Count unavailable");
   $("crowd").replaceWith(Object.assign(badge(snapshot.crowd_status), {id: "crowd"}));
   renderCrowdBands(snapshot.thresholds, snapshot.crowd_status);
   renderRows("occupantsBody", snapshot.occupants.map(visit => [
@@ -367,7 +411,7 @@ async function refreshLive(current) {
   ]), "No one is currently checked in.");
   renderRows("activityBody", snapshot.activity.map(event => [
     badge(event.result, event.result.replaceAll("_", " ")), event.message, fmt(event.scanned_at)
-  ]), "No RFID activity recorded.");
+  ]), "No card reader activity recorded.");
   if (!bandsDirty) {
     $("bandLow").value = snapshot.thresholds.low_max;
     $("bandMed").value = snapshot.thresholds.moderate_max;
@@ -390,6 +434,31 @@ function alertAction(notice) {
   return button;
 }
 
+const deviceNames = new Map([
+  ["RFID", "Membership Card Reader"], ["RFID-01", "Membership Card Reader"],
+  ["COMFORT", "Environment Sensor"], ["COMFORT-01", "Environment Sensor"],
+]);
+
+function deviceIdentity(node) {
+  const identity = document.createElement("div");
+  const label = document.createElement("strong");
+  const code = document.createElement("small");
+  label.textContent = deviceNames.get(node.node_type) ?? deviceNames.get(node.node_code) ?? "Gym device";
+  code.textContent = node.node_code;
+  code.className = "device-code";
+  identity.append(label, code);
+  return identity;
+}
+
+function lastDeviceUpdate(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "No update received";
+  const timestamp = document.createElement("time");
+  timestamp.dateTime = value;
+  timestamp.title = fmt(value) + " PHT";
+  timestamp.textContent = ageLabel(value);
+  return timestamp;
+}
+
 async function refreshFacility(current) {
   const paths = ["/api/comfort/latest", "/api/nodes", "/api/alerts"];
   const results = await Promise.allSettled(paths.map(path => api(path)));
@@ -398,25 +467,28 @@ async function refreshFacility(current) {
   sampleRefreshFailed = !comfort;
   if (comfort) {
     const available = comfort.reading !== null;
-    $("tempC").textContent = available ? comfort.temperature_c.toFixed(1) + " °C" : "—";
-    $("tempF").textContent = available ? comfort.temperature_f.toFixed(1) + " °F" : "No reading yet";
-    $("humidity").textContent = available ? comfort.humidity.toFixed(1) + " %" : "—";
+    setMetric("tempC", available ? comfort.temperature_c.toFixed(1) + " °C" : null, "No reading yet");
+    $("tempF").textContent = available ? comfort.temperature_f.toFixed(1) + " °F" : "";
+    setMetric("humidity", available ? comfort.humidity.toFixed(1) + " %" : null, "No reading yet");
     sampleTime = comfort.recorded_at || null;
-    if (!sampleTime) $("readingAt").textContent = "No sensor sample";
+    if (!sampleTime) $("readingAt").textContent = "";
   } else if (!sampleTime) {
-    $("readingAt").textContent = "Sensor data unavailable";
+    setMetric("tempC", null, "Reading unavailable");
+    setMetric("humidity", null, "Reading unavailable");
   }
   if (devices) {
     const active = devices.nodes.filter(node => node.node_status !== "DISABLED");
     const online = active.filter(node => node.node_status === "ONLINE").length;
     renderFeedSummary("deviceSummary", active.length ? `${online} of ${active.length} online` : "No active devices",
       active.length ? (online === active.length ? "healthy" : "warning") : "neutral");
+    $("deviceStatusNote").textContent = "";
     renderRows("nodesBody", devices.nodes.map(node => [
-      node.node_code, node.location, badge(node.node_status), fmt(node.last_seen_at)
+      deviceIdentity(node), node.location || "Location not set", badge(node.node_status), lastDeviceUpdate(node.last_seen_at)
     ]), "No devices configured.");
   } else {
     renderFeedSummary("deviceSummary", "Unavailable", "warning");
     if ($("nodesBody").querySelector(".empty-row")) renderRows("nodesBody", [], "Device status unavailable.");
+    else $("deviceStatusNote").textContent = "Showing last reported device status";
   }
   if (notices) {
     const count = notices.alerts.length;
@@ -474,7 +546,7 @@ function renderHistory() {
   const rows = historyData?.rows ?? [];
   const note = $("historyNote");
   const historyMessages = {
-    waiting: "Waiting for history",
+    waiting: "Checking recorded samples",
     loading: "Loading history…",
     empty: "No sensor samples in this time range.",
     failed: "Could not load history. Refresh data to retry.",
@@ -796,7 +868,7 @@ async function loadWalkins() {
     for (const card of available) select.add(new Option(card.uid, card.uid));
     if (available.some(card => card.uid === previous)) select.value = previous;
     renderRows("tempCardsBody", cards.map(card => [
-      card.uid, badge(card.card_status), card.assigned_to || "—",
+      card.uid, badge(card.card_status), card.assigned_to || "Unassigned",
       card.card_status === "ASSIGNED" && !card.checked_in
         ? actionButton("Release unused", () => showReasonDialog(
           "Release unused card", "Unassign " + card.uid + " from " + card.assigned_to + ".",
@@ -806,7 +878,7 @@ async function loadWalkins() {
         : card.checked_in ? "Checked in" : ""
     ]));
     renderRows("walkinsBody", walkins.map(walkin => [
-      walkin.full_name, walkin.rfid_uid || "—", fmt(walkin.created_at)
+      walkin.full_name, walkin.rfid_uid || "No card assigned", fmt(walkin.created_at)
     ]));
     $("walkinListStatus").textContent = cards.length ? "" : "No temporary cards registered.";
   } catch (error) {

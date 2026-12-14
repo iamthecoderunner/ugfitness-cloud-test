@@ -20,6 +20,20 @@ let hasReading = false;
 let inFlight = false;
 let timer;
 
+function showMeasurement(id, value, decimals) {
+  const available = Number.isFinite(value);
+  show(id, available ? value.toFixed(decimals) : "No reading yet");
+  document.getElementById(id).dataset.empty = String(!available);
+}
+
+function updateAge() {
+  const seconds = Math.floor((Date.now() - lastUpdated.getTime()) / 1000);
+  if (seconds < 10) return "just now";
+  if (seconds < 60) return `${seconds} sec ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  return `${Math.floor(seconds / 3600)} hr ago`;
+}
+
 async function refresh() {
   if (document.hidden || inFlight) return;
   inFlight = true;
@@ -31,32 +45,45 @@ async function refresh() {
       throw new Error("Invalid floor snapshot");
     }
     show("people", snapshot.people);
+    document.getElementById("people").dataset.empty = "false";
+    show("occupancyNote", "People inside");
     crowd.dataset.level = crowdLevels.get(snapshot.crowd);
-    show("crowd", snapshot.crowd + " crowd level");
-    show("temp", Number.isFinite(snapshot.celsius) ? snapshot.celsius.toFixed(1) : "—");
-    show("humidity", Number.isFinite(snapshot.humidity) ? snapshot.humidity.toFixed(0) : "—");
+    show("crowd", snapshot.crowd);
+    showMeasurement("temp", snapshot.celsius, 1);
+    showMeasurement("humidity", snapshot.humidity, 0);
     hasReading = Number.isFinite(snapshot.celsius) || Number.isFinite(snapshot.humidity);
-    show("reading", snapshot.sample_label || (hasReading ? "Sample age unavailable" : "No recorded reading"));
+    const olderSample = /^Last sample (\d+) min ago$/.exec(snapshot.sample_label ?? "");
+    display.dataset.sampleState = olderSample && hasReading ? "stale" : "current";
+    const sampleLabel = snapshot.sample_label === "Sample received within the last minute"
+      ? "Sample received within the last minute"
+      : olderSample ? `Last reported sample · ${olderSample[1]} min ago` : "Reading time unavailable";
+    show("reading", hasReading ? sampleLabel : "");
     const result = feedbackResults.get(snapshot.feedback);
     entrance.dataset.result = result || "idle";
-    show("scan", result ? snapshot.feedback : "Waiting for a scan");
+    show("scan", result ? snapshot.feedback : "Tap your card");
     lastUpdated = new Date();
     display.dataset.connection = "live";
-    show("connection", "Live feed");
-    show("sync", "Updated " + time.format(lastUpdated) + " PHT");
+    show("connection", "Live updates");
+    show("sync", "Updated just now");
+    document.getElementById("sync").title = time.format(lastUpdated) + " PHT";
   } catch {
     if (!lastUpdated) {
-      show("crowd", "Occupancy unavailable");
+      show("people", "Count unavailable");
+      show("crowd", "Level unavailable");
+      show("temp", "Unavailable");
+      show("humidity", "Unavailable");
       show("reading", "Sensor data unavailable");
     } else {
-      show("reading", hasReading ? "Showing the last received sample" : "No recorded reading");
+      show("occupancyNote", "Last reported count");
+      display.dataset.sampleState = hasReading ? "stale" : "current";
+      show("reading", hasReading ? "Last reported readings" : "");
     }
     entrance.dataset.result = "idle";
     show("scan", "Reader status unavailable");
     display.dataset.connection = lastUpdated ? "stale" : "disconnected";
-    show("connection", lastUpdated ? "Feed interrupted" : "Connection interrupted");
+    show("connection", "Connection interrupted");
     show("sync", lastUpdated
-      ? "Data stale · Last updated " + time.format(lastUpdated) + " PHT · Retrying"
+      ? "Last reported " + updateAge() + " · Reconnecting"
       : "Retrying automatically");
   } finally {
     inFlight = false;
