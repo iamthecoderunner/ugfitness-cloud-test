@@ -1,5 +1,11 @@
 # UG Fitness development checkpoint
 
+## Patch 05C contextual insights review
+
+- `fix/patch05c-contextual-insights` starts at `5ee9873`. Staff Dashboard explains crowd conditions, advisory thresholds, device interruptions and retained readings. The floor display and UG Monitor use their existing aggregate feeds for member guidance. Recorded attendance shows seven completed Manila dates and today's partial check-in count separately.
+- Environmental charts preserve observed intervals and gaps. They show active advisory settings, coverage, sample counts, and descriptive comparisons between the earlier and later halves of the selected window. The new data stays in authenticated staff responses. [Data sources, rules and additive API fields](docs/patch05c-contextual-insights.md)
+- The isolated review passed 58 Python tests, 10 Chromium scenarios and 12 Flutter tests with clean analysis. Six sampled browser views reported zero axe violations or incomplete checks. The TV layout fit 1280 × 720, and both chart axes fit at 320 CSS px with 200% text. Twenty authenticated requests against 50,000 synthetic visits completed successfully.
+
 ## Patch 05B terminology and layout review
 
 - `fix/patch05b-user-facing-terminology` starts at `9366ba8`. Staff Dashboard summarizes reporting devices and occupancy, with relative last-seen times and explicit labels for retained values. The public floor and Android member views give occupancy, Crowd Level and Indoor Conditions more prominence. UG Monitor shows Staff sign in on the member screen.

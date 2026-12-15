@@ -307,6 +307,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                           snapshot: snapshot,
                           now: now,
                           retainedData: retainedData,
+                          staff: staff != null,
                         ),
                       ],
                     ),
@@ -365,11 +366,17 @@ class _OccupancyPanel extends StatelessWidget {
       'high' => ('High', MonitorTokens.error),
       _ => ('Level unavailable', MonitorTokens.secondary),
     };
-    final hint = stale
-        ? 'Last reported count and level'
-        : !compact && crowd == 'high'
-        ? 'Consider visiting at a quieter time.'
-        : null;
+    final hint = switch ((stale, crowd, compact)) {
+      (true, _, true) =>
+        'Last reported count and level. Confirm recent visits before guiding arrivals.',
+      (true, _, false) =>
+        'Last reported count and level. Check again when live updates return.',
+      (false, 'high', true) =>
+        'Check the gym floor and direct arrivals to available workout areas.',
+      (false, 'high', false) =>
+        'Ask the front desk about available workout areas.',
+      _ => null,
+    };
     final count = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -501,11 +508,13 @@ class _EnvironmentReadings extends StatelessWidget {
     required this.snapshot,
     required this.now,
     required this.retainedData,
+    required this.staff,
   });
 
   final FacilitySnapshot? snapshot;
   final DateTime now;
   final bool retainedData;
+  final bool staff;
 
   @override
   Widget build(BuildContext context) {
@@ -576,6 +585,13 @@ class _EnvironmentReadings extends StatelessWidget {
             ),
           ),
         ],
+        if (hasReading && stale)
+          Text(
+            staff
+                ? 'Verify a fresh sensor sample before acting on these readings.'
+                : 'Ask staff for current indoor conditions.',
+            style: MonitorTokens.label,
+          ),
       ],
     );
   }
@@ -712,6 +728,13 @@ class _DevicePanel extends StatelessWidget {
     final onlineCount = devices
         .where((device) => device.status.toUpperCase() == 'ONLINE')
         .length;
+    final interrupted = devices.any(
+      (device) => const {
+        'STALE',
+        'OFFLINE',
+        'UNKNOWN',
+      }.contains(device.status.toUpperCase()),
+    );
     final summary = snapshot == null
         ? unavailable
               ? 'Device status unavailable'
@@ -757,6 +780,16 @@ class _DevicePanel extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 'Last reported device status',
+                style: MonitorTokens.label.copyWith(
+                  color: MonitorTokens.warning,
+                ),
+              ),
+            ),
+          if (!retainedData && interrupted)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Check power and Wi-Fi at devices with delayed or missing updates.',
                 style: MonitorTokens.label.copyWith(
                   color: MonitorTokens.warning,
                 ),

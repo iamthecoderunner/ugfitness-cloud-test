@@ -75,6 +75,7 @@
         <h2 class="label">Crowd Level</h2>
         <p class="kpi metric-reading"><span id="crowd" class="badge">Checking level</span><span id="crowdRetained" class="reading-stale" hidden>Last reported</span></p>
         <ol id="thresholds" class="crowd-bands" role="list" aria-label="Management-configured crowd level ranges"></ol>
+        <p id="crowdInsight" class="monitor-insight small muted"></p>
       </article>
       <article class="card metric conditions-card" aria-labelledby="conditionsHeading">
         <h2 id="conditionsHeading" class="label">Indoor Conditions</h2>
@@ -90,6 +91,7 @@
           </div>
         </dl>
         <p id="readingAt" class="small muted"></p>
+        <p id="environmentInsight" class="monitor-insight small muted"></p>
       </article>
     </div>
     <ul id="sync" class="sync" aria-label="Data refresh status"></ul>
@@ -118,22 +120,24 @@
       <div id="historyPlots" class="chart-grid" hidden>
         <figure>
           <figcaption id="temperatureCaption">Temperature (°C)</figcaption>
-          <canvas id="temperatureChart" role="img" aria-labelledby="temperatureCaption" aria-describedby="temperatureSummary historyCoverage"></canvas>
+          <canvas id="temperatureChart" role="img" aria-labelledby="temperatureCaption" aria-describedby="temperatureSummary temperatureReference historyCoverage"></canvas>
+          <p id="temperatureReference" class="chart-reference small"></p>
           <p id="temperatureSummary" class="small muted"></p>
         </figure>
         <figure>
           <figcaption id="humidityCaption">Relative humidity (%)</figcaption>
-          <canvas id="humidityChart" role="img" aria-labelledby="humidityCaption" aria-describedby="humiditySummary historyCoverage"></canvas>
+          <canvas id="humidityChart" role="img" aria-labelledby="humidityCaption" aria-describedby="humiditySummary humidityReference historyCoverage"></canvas>
+          <p id="humidityReference" class="chart-reference small"></p>
           <p id="humiditySummary" class="small muted"></p>
         </figure>
       </div>
       <p id="historyCoverage" class="history-coverage small muted" hidden></p>
       <details id="historyTable" class="history-access" hidden>
         <summary>View recorded intervals</summary>
-        <p class="small muted">Averages are shown to two decimal places. The first and last intervals may be partial. Gaps indicate intervals without samples.</p>
+        <p class="small muted">Values are interval averages. The first and last intervals may be partial.</p>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Recorded environmental intervals">
           <table>
-            <thead><tr><th scope="col">Interval start (PHT)</th><th scope="col">Temperature (°C)</th><th scope="col">Humidity (%)</th></tr></thead>
+            <thead><tr><th scope="col">Interval start (PHT)</th><th scope="col">Temperature (°C)</th><th scope="col">Humidity (%)</th><th scope="col">Samples</th></tr></thead>
             <tbody id="historyRows"></tbody>
           </table>
         </div>
@@ -152,6 +156,14 @@
         <div class="table-scroll monitor-table" tabindex="0" role="region" aria-labelledby="alertsHeading"><table><thead><tr><th scope="col">Received (PHT)</th><th scope="col">Condition</th><th scope="col">Action</th></tr></thead><tbody id="alertBody"></tbody></table></div>
       </article>
     </div>
+    <article class="card attendance-card" aria-labelledby="attendanceHeading">
+      <h2 id="attendanceHeading">Recorded attendance</h2>
+      <p id="attendanceNote" class="small muted" role="status">Checking recorded check-ins</p>
+      <div id="attendanceData" hidden>
+        <p id="attendanceSummary" class="small"></p>
+        <ol id="attendanceDays" class="attendance-days" role="list" aria-label="Daily recorded check-ins"></ol>
+      </div>
+    </article>
     <article class="card bands hidden" id="bands">
       <h2 id="bandsHeading" tabindex="-1">Crowd Level ranges</h2>
       <p class="small muted">Management sets these thresholds to guide daily operations.</p>

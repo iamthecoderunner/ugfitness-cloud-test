@@ -6,6 +6,7 @@ const crowd = document.getElementById("crowd");
 const entrance = document.getElementById("scan");
 const time = new Intl.DateTimeFormat("en-PH", {timeZone: "Asia/Manila", timeStyle: "medium"});
 const crowdLevels = new Map([["Low", "low"], ["Moderate", "moderate"], ["High", "high"]]);
+const occupancyBasis = "Occupancy is estimated from recorded check-ins and checkouts.";
 const feedbackResults = new Map([
   ["Check-in recorded", "accepted"],
   ["Checkout recorded", "accepted"],
@@ -49,6 +50,9 @@ async function refresh() {
     show("occupancyNote", "People inside");
     crowd.dataset.level = crowdLevels.get(snapshot.crowd);
     show("crowd", snapshot.crowd);
+    show("floorGuidance", snapshot.crowd === "High"
+      ? "Ask the front desk about available workout areas. Occupancy is estimated from recorded visits."
+      : occupancyBasis);
     showMeasurement("temp", snapshot.celsius, 1);
     showMeasurement("humidity", snapshot.humidity, 0);
     hasReading = Number.isFinite(snapshot.celsius) || Number.isFinite(snapshot.humidity);
@@ -56,7 +60,7 @@ async function refresh() {
     display.dataset.sampleState = olderSample && hasReading ? "stale" : "current";
     const sampleLabel = snapshot.sample_label === "Sample received within the last minute"
       ? "Sample received within the last minute"
-      : olderSample ? `Last reported sample · ${olderSample[1]} min ago` : "Reading time unavailable";
+      : olderSample ? `Last reported sample · ${olderSample[1]} min ago. Ask staff for current conditions.` : "Reading time unavailable";
     show("reading", hasReading ? sampleLabel : "");
     const result = feedbackResults.get(snapshot.feedback);
     entrance.dataset.result = result || "idle";
@@ -80,6 +84,9 @@ async function refresh() {
     }
     entrance.dataset.result = "idle";
     show("scan", "Reader status unavailable");
+    show("floorGuidance", lastUpdated
+      ? "Showing last reported conditions. Ask the front desk for current information."
+      : "Ask the front desk for current gym information.");
     display.dataset.connection = lastUpdated ? "stale" : "disconnected";
     show("connection", "Connection interrupted");
     show("sync", lastUpdated

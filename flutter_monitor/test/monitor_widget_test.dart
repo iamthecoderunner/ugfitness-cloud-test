@@ -95,11 +95,17 @@ void main() {
       offline = true;
       await tester.tap(find.byTooltip('Refresh now'));
       await tester.pumpAndSettle();
+      expect(find.text('Connection interrupted'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.textContaining('Last reported sample'),
+        120,
+      );
       expect(find.textContaining('Last reported sample'), findsOneWidget);
       expect(find.text('25.0 °C'), findsOneWidget);
       offline = false;
       await tester.tap(find.byTooltip('Refresh now'));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Connected'), -120);
       expect(find.textContaining('Connected'), findsOneWidget);
     },
   );
@@ -129,15 +135,28 @@ void main() {
     await tester.tap(find.byTooltip('Refresh now'));
     await tester.pumpAndSettle();
     expect(find.text('High'), findsOneWidget);
-    expect(find.text('Consider visiting at a quieter time.'), findsOneWidget);
+    expect(
+      find.text('Ask the front desk about available workout areas.'),
+      findsOneWidget,
+    );
 
     offline = true;
     await tester.tap(find.byTooltip('Refresh now'));
     await tester.pumpAndSettle();
     expect(find.text('High'), findsOneWidget);
-    expect(find.text('Last reported count and level'), findsOneWidget);
-    expect(find.text('Consider visiting at a quieter time.'), findsNothing);
+    expect(
+      find.textContaining('Last reported count and level'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Ask the front desk about available workout areas.'),
+      findsNothing,
+    );
     expect(find.text('Last reported'), findsNWidgets(2));
+    expect(
+      find.text('Ask staff for current indoor conditions.'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -236,6 +255,7 @@ void main() {
       expect(find.text('RFID-01'), findsOneWidget);
       expect(find.text('Online'), findsOneWidget);
       expect(find.text('Environment Sensor'), findsOneWidget);
+      expect(find.textContaining('Check power and Wi-Fi'), findsOneWidget);
       expect(find.text('Membership Card Reader'), findsNWidgets(2));
       expect(
         find.textContaining(RegExp(r'Last seen \d+ sec ago')),
@@ -251,6 +271,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Last reported device status'), findsOneWidget);
       expect(find.text('1 of 2 online'), findsOneWidget);
+      expect(find.textContaining('Check power and Wi-Fi'), findsNothing);
 
       offline = false;
       expired = true;

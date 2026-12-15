@@ -1,8 +1,9 @@
 import hmac
+import math
 import os
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import wraps
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -180,10 +181,20 @@ def get_occupancy(cur):
     return int(cur.fetchone()[0])
 
 
-def get_setting(cur, key, default):
-    cur.execute("SELECT value FROM system_settings WHERE key=%s;", (key,))
-    row = cur.fetchone()
-    return row[0] if row else str(default)
+def comfort_thresholds(cur):
+    cur.execute("""
+        SELECT key, value FROM system_settings
+        WHERE key IN ('comfort_temperature_c', 'comfort_humidity_percent');
+    """)
+    settings = dict(cur.fetchall())
+    thresholds = {}
+    for field, default in (("temperature_c", 28), ("humidity_percent", 70)):
+        try:
+            value = float(settings.get(f"comfort_{field}", default))
+        except ValueError:
+            value = math.nan
+        thresholds[field] = value if math.isfinite(value) else None
+    return thresholds
 
 
 def crowd_status(cur, current):
@@ -481,16 +492,17 @@ def comfort_reading():
                 """
                 INSERT INTO comfort_readings (node_id, temperature_c, humidity_percent)
                 VALUES (%s, %s, %s)
-                RETURNING id, recorded_at;
+                RETURNING id, recorded_at, temperature_c, humidity_percent;
                 """,
                 (node_id, temperature_c, humidity),
             )
-            reading_id, recorded_at = cur.fetchone()
-            for kind, raised, label in (
-                ("HIGH_TEMPERATURE", temperature_c >= float(get_setting(cur,"comfort_temperature_c",28)), "temperature"),
-                ("HIGH_HUMIDITY", humidity >= float(get_setting(cur,"comfort_humidity_percent",70)), "humidity"),
+            reading_id, recorded_at, stored_temperature, stored_humidity = cur.fetchone()
+            thresholds = comfort_thresholds(cur)
+            for kind, value, limit, label in (
+                ("HIGH_TEMPERATURE", stored_temperature, thresholds["temperature_c"], "temperature"),
+                ("HIGH_HUMIDITY", stored_humidity, thresholds["humidity_percent"], "humidity"),
             ):
-                if raised:
+                if limit is not None and float(value) >= limit:
                     message = f"{node_code} reached the configured {label} advisory threshold."
                     cur.execute("""INSERT INTO alerts(alert_type,severity,message)
                         SELECT %s,'WARNING',%s WHERE NOT EXISTS
@@ -804,6 +816,27 @@ def dashboard_live():
     return response
 
 
+@app.get("/api/dashboard/attendance")
+@require_auth
+def attendance():
+    as_of = datetime.now(PHILIPPINE_TZ)
+    today = as_of.date()
+    days = [today - timedelta(days=offset) for offset in range(7, -1, -1)]
+    start = datetime.combine(days[0], time.min, PHILIPPINE_TZ)
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY;")
+        cur.execute("""
+            SELECT (check_in_at AT TIME ZONE 'Asia/Manila')::date AS visit_date, COUNT(*)
+            FROM visits
+            WHERE check_in_at >= %s AND check_in_at < %s
+            GROUP BY visit_date;
+        """, (start, as_of))
+        counts = dict(cur.fetchall())
+    return jsonify(status="ok", as_of=iso(as_of), time_zone=PHILIPPINE_TZ.key, days=[
+        dict(date=iso(day), check_ins=counts.get(day, 0), complete=day < today) for day in days
+    ])
+
+
 @app.get("/api/occupancy")
 @require_auth
 def occupancy():
@@ -929,6 +962,7 @@ def latest_comfort():
                 """
             )
             row = cur.fetchone()
+            thresholds = comfort_thresholds(cur) if row else None
 
     if not row:
         return jsonify({"status": "error", "message": "COMFORT-01 not found"}), 404
@@ -936,6 +970,7 @@ def latest_comfort():
         return jsonify({
             "status": "ok", "node_code": row[0], "location": row[1],
             "reading": None, "last_seen_at": iso(row[2]),
+            "advisory_thresholds": thresholds,
         })
     c = float(row[3])
     h = float(row[4])
@@ -946,6 +981,7 @@ def latest_comfort():
         "humidity": round(h, 2),
         "recorded_at": iso(row[5]),
         "last_seen_at": iso(row[2]),
+        "advisory_thresholds": thresholds,
     })
 
 
@@ -959,19 +995,22 @@ def comfort_history():
         raise BadRequest("bucket_minutes must be 1, 5, 15, or 60.")
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT NOW() - (%s * INTERVAL '1 hour'), NOW();", (hours,))
+            start, end = cur.fetchone()
             if bucket:
                 cur.execute(
                     """
                     SELECT avg(c.temperature_c), avg(c.humidity_percent),
                            date_bin(%s * INTERVAL '1 minute', c.recorded_at,
-                                    TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_start
+                                    TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_start,
+                           COUNT(*)
                     FROM comfort_readings c
                     JOIN iot_nodes n ON n.id=c.node_id
                     WHERE n.node_code='COMFORT-01'
-                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                      AND c.recorded_at >= %s AND c.recorded_at < %s
                     GROUP BY bucket_start ORDER BY bucket_start DESC LIMIT %s;
                     """,
-                    (int(bucket), hours, limit),
+                    (int(bucket), start, end, limit + 1),
                 )
             else:
                 cur.execute(
@@ -980,19 +1019,22 @@ def comfort_history():
                     FROM comfort_readings c
                     JOIN iot_nodes n ON n.id=c.node_id
                     WHERE n.node_code='COMFORT-01'
-                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                      AND c.recorded_at >= %s AND c.recorded_at < %s
                     ORDER BY c.recorded_at DESC, c.id DESC LIMIT %s;
                     """,
-                    (hours, limit),
+                    (start, end, limit + 1),
                 )
             rows = cur.fetchall()
+            thresholds = comfort_thresholds(cur)
     readings = [{
         "temperature_c": float(r[0]),
         "temperature_f": round(float(r[0]) * 9 / 5 + 32, 2),
         "humidity": float(r[1]),
         "recorded_at": iso(r[2]),
-    } for r in reversed(rows)]
-    return jsonify({"status": "ok", "readings": readings})
+        **({"sample_count": r[3]} if bucket else {}),
+    } for r in reversed(rows[:limit])]
+    return jsonify(status="ok", readings=readings, advisory_thresholds=thresholds,
+                   window=dict(start=iso(start), end=iso(end), truncated=len(rows) > limit))
 
 
 # ============================================================

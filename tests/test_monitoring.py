@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from tests.postgres_fixture import PostgreSQLTest
 
@@ -93,6 +95,10 @@ class MonitoringTests(PostgreSQLTest):
         self.assertEqual([row["temperature_c"] for row in observations], [24, 26, 28])
         means = self.request("GET", "/api/comfort/history?hours=6&bucket_minutes=15").json["readings"]
         self.assertEqual([(row["temperature_c"], row["humidity"]) for row in means], [(25, 55), (28, 52)])
+        self.assertEqual([row["sample_count"] for row in means], [2, 1])
+        limited = self.request("GET", "/api/comfort/history?hours=6&bucket_minutes=15&limit=1").json
+        self.assertEqual(limited["readings"], means[-1:])
+        self.assertTrue(limited["window"]["truncated"])
         self.assertEqual(self.request("GET", "/api/comfort/history?bucket_minutes=3").status_code, 400)
         self.assertEqual(self.request("GET", "/api/activity/recent?limit=bad").status_code, 400)
 
@@ -115,6 +121,85 @@ class MonitoringTests(PostgreSQLTest):
         self.assertEqual(newest - oldest, timedelta(minutes=2))
         raw = self.request("GET", "/api/comfort/history?hours=6").json["readings"]
         self.assertEqual([(r["temperature_c"], r["humidity"]) for r in raw], [(-20, 0), (79.98, 100), (80, 100)])
+
+    def test_effective_advisories_match_ingest_and_authenticated_history(self):
+        for path in ("/api/comfort/latest", "/api/comfort/history"):
+            self.assertEqual(self.request("GET", path).status_code, 401)
+        self.user("staff", "STAFF")
+        self.login()
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO system_settings (key, value)
+                          VALUES ('comfort_temperature_c', '31.75'), ('comfort_humidity_percent', '78.5');""")
+
+        expected = {"temperature_c": 31.75, "humidity_percent": 78.5}
+        empty = self.request("GET", "/api/comfort/latest").json
+        self.assertIsNone(empty["reading"])
+        self.assertEqual(empty["advisory_thresholds"], expected)
+        reading = {"node_code": "COMFORT-01", "temperature_c": 31.74, "humidity": 78.49}
+        self.assertEqual(self.device_request("/api/comfort-reading", reading).status_code, 201)
+        self.assertFalse(self.request("GET", "/api/alerts").json["alerts"])
+        reading.update(temperature_c=31.7499, humidity=78.4999)
+        self.assertEqual(self.device_request("/api/comfort-reading", reading).status_code, 201)
+        self.assertEqual(len(self.request("GET", "/api/alerts").json["alerts"]), 2)
+        latest = self.request("GET", "/api/comfort/latest").json
+        self.assertEqual((latest["temperature_c"], latest["humidity"]), (31.75, 78.5))
+        self.assertEqual(latest["advisory_thresholds"], expected)
+        history = self.request("GET", "/api/comfort/history?hours=1&bucket_minutes=1").json
+        self.assertEqual(history["advisory_thresholds"], expected)
+        self.assertEqual(sum(row["sample_count"] for row in history["readings"]), 2)
+        window = history["window"]
+        self.assertFalse(window["truncated"])
+        self.assertEqual(datetime.fromisoformat(window["end"]) - datetime.fromisoformat(window["start"]),
+                         timedelta(hours=1))
+        with self.connect() as conn:
+            conn.execute("UPDATE system_settings SET value='invalid' WHERE key='comfort_temperature_c';")
+        latest = self.request("GET", "/api/comfort/latest").json
+        self.assertEqual(latest["advisory_thresholds"], {"temperature_c": None, "humidity_percent": 78.5})
+
+    def test_attendance_uses_recorded_visits_and_philippine_day_boundaries(self):
+        path = "/api/dashboard/attendance"
+        self.assertEqual(self.request("GET", path).status_code, 401)
+        self.user("staff", "STAFF")
+        self.login()
+        member = self.request("POST", "/api/members", json={
+            "member_code": "ATTENDANCE-FIXTURE", "full_name": "Private attendance fixture",
+        }).json["id"]
+        as_of = datetime(2026, 4, 6, 10, 0, tzinfo=ZoneInfo("Asia/Manila"))
+        with self.connect() as conn, conn.cursor() as cursor:
+            cursor.execute("INSERT INTO walkins (full_name) VALUES ('Private walk-in fixture') RETURNING id;")
+            walkin = cursor.fetchone()[0]
+            cursor.executemany("""
+                INSERT INTO visits (member_id, walkin_id, visit_status, check_in_at, check_out_at)
+                VALUES (%s, %s, 'CLOSED', %s, %s::timestamptz + INTERVAL '5 minutes');
+            """, [
+                (member, None, timestamp, timestamp) for timestamp in (
+                    "2026-03-29T15:59:59+00:00", "2026-04-04T16:00:00+00:00", "2026-04-05T15:59:59+00:00",
+                    as_of.isoformat(),
+                )
+            ])
+            cursor.execute("INSERT INTO visits (walkin_id, check_in_at) VALUES (%s, %s);",
+                           (walkin, "2026-04-05T16:00:00+00:00"))
+
+        with patch("app.datetime", wraps=datetime) as clock:
+            clock.now.return_value = as_of
+            result = self.request("GET", path)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["Cache-Control"], "no-store")
+        self.assertEqual(result.json["as_of"], as_of.isoformat())
+        self.assertEqual(result.json["time_zone"], "Asia/Manila")
+        days = result.json["days"]
+        self.assertEqual(len(days), 8)
+        self.assertEqual(days[0], {"date": "2026-03-30", "check_ins": 0, "complete": True})
+        self.assertEqual(days[-2:], [
+            {"date": "2026-04-05", "check_ins": 2, "complete": True},
+            {"date": "2026-04-06", "check_ins": 1, "complete": False},
+        ])
+        self.assertEqual(sum(day["check_ins"] for day in days), 3)
+        self.assertNotIn("Private", result.get_data(as_text=True))
+
+        public = self.request("GET", "/api/floor?view=remote").json
+        self.assertNotIn("days", public)
+        self.assertNotIn("advisory_thresholds", public)
 
     def test_remote_floor_omits_reader_feedback_and_private_identity(self):
         self.user("staff", "STAFF")

@@ -116,6 +116,7 @@ test("dashboard renders empty states, actual measurements and two responsive his
   await page.getByRole("button", {name: "Refresh data"}).click();
   await waitText(page, "#tempC", "28.4 °C");
   await waitText(page, "#humidity", "67.5 %");
+  await waitText(page, "#environmentInsight", "Temperature is at or above the 28 °C advisory");
   await waitText(page, "#alertBody", "configured temperature advisory");
   await waitText(page, "#temperatureSummary", "28.4");
   await page.getByLabel("Time range").selectOption("1");
@@ -148,6 +149,7 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   const responses = {
     "/api/comfort/latest": () => ({
       temperature_c: 26.7, temperature_f: 80.06, humidity: 61,
+      advisory_thresholds: {temperature_c: 26.7, humidity_percent: 62},
       recorded_at: new Date(Date.now() - (oldSample ? 120_000 : 1000)).toISOString(),
     }),
     "/api/nodes": () => ({nodes: [
@@ -170,6 +172,8 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   await waitText(page, "#alertSummary", "1 open · 1 critical");
   await waitText(page, "#tempC", "26.7 °C");
   await waitText(page, "#humidity", "61.0 %");
+  await waitText(page, "#environmentInsight", "Temperature is at or above the 26.7 °C advisory");
+  await waitText(page, "#deviceStatusNote", "Stale devices have delayed updates");
   assert.equal(await stale.count(), 0);
   const withinViewport = await page.locator(".feed-summary").evaluateAll(links => links.every(link => {
     const bounds = link.getBoundingClientRect();
@@ -191,6 +195,8 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   await waitText(page, "#deviceSummary", "Unavailable");
   await waitText(page, "#alertSummary", "Unavailable");
   await waitText(page, "#readingAt", "Last reported sample");
+  await waitText(page, "#environmentInsight", "Confirm a fresh sensor sample");
+  assert.doesNotMatch(await page.locator("#environmentInsight").textContent(), /at or above/);
   assert.deepEqual(await stale.allTextContents(), ["Last reported", "Last reported"]);
   await waitText(page, "#deviceStatusNote", "Showing last reported device status");
   assert.equal(await reader.count(), 1);
@@ -202,10 +208,11 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   await waitText(page, "#deviceSummary", "1 of 3 online");
   await waitText(page, "#readingAt", "Sample ·");
   assert.equal(await stale.count(), 0);
-  assert.equal(await page.locator("#deviceStatusNote").textContent(), "");
+  await waitText(page, "#deviceStatusNote", "Offline devices have stopped reporting");
   oldSample = true;
   await refresh.click();
   await waitText(page, "#readingAt", "Stale sample");
+  await waitText(page, "#environmentInsight", "Confirm a fresh sensor sample");
   assert.equal(await stale.count(), 2);
 });
 
@@ -280,7 +287,7 @@ test("history preserves measurement precision and readable axes for dense, flat,
   await page.getByText("View recorded intervals", {exact: true}).press("Enter");
   const latest = page.locator("#historyRows tr").first().locator("td");
   assert.match(await latest.nth(0).innerText(), /Apr\s+6.*1:30:00/i);
-  assert.deepEqual(await latest.allTextContents().then(cells => cells.slice(1)), ["26.61", "46.98"]);
+  assert.deepEqual(await latest.allTextContents().then(cells => cells.slice(1)), ["26.61", "46.98", "Unavailable"]);
 
   readings = [sample(10, -20, 0), sample(0, 80, 100)];
   await page.getByRole("button", {name: "Refresh data"}).click();
@@ -304,7 +311,66 @@ test("history preserves measurement precision and readable axes for dense, flat,
   await page.getByRole("button", {name: "Refresh data"}).click();
   await waitText(page, "#historyNote", "History could not refresh");
   assert.equal(await page.locator("#historyRows tr").count(), 2);
-  assert.deepEqual(await latest.allTextContents().then(cells => cells.slice(1)), ["80.00", "100.00"]);
+  assert.deepEqual(await latest.allTextContents().then(cells => cells.slice(1)), ["80.00", "100.00", "Unavailable"]);
+});
+
+test("history uses observed samples and attendance keeps the partial day separate", async t => {
+  const page = await signedIn(t);
+  let unavailable = false;
+  let truncated = false;
+  await page.route("**/api/comfort/history?**", route => unavailable ? route.abort("failed") : route.fulfill({json: {
+    window: {start: "2026-04-05T19:00:30Z", end: "2026-04-05T20:00:30Z", truncated},
+    advisory_thresholds: {temperature_c: 29.5, humidity_percent: 68.5},
+    readings: [
+      {recorded_at: "2026-04-05T19:00:00Z", temperature_c: 25, humidity: 57, sample_count: 3},
+      {recorded_at: "2026-04-05T19:01:00Z", temperature_c: 27, humidity: 61, sample_count: 1},
+      {recorded_at: "2026-04-05T19:45:00Z", temperature_c: 31, humidity: 71, sample_count: 2},
+    ],
+  }}));
+  await page.route("**/api/dashboard/attendance", route => unavailable ? route.abort("failed") : route.fulfill({json: {
+    as_of: "2026-04-06T04:00:30+08:00",
+    days: [0, 8, 7, 5, 2, 0, 11, 3].map((check_ins, index) => ({
+      date: new Date(Date.UTC(2026, 2, 30 + index)).toISOString().slice(0, 10),
+      check_ins,
+      complete: index !== 7,
+    })),
+  }}));
+  await page.getByLabel("Time range").selectOption("1");
+  await page.getByRole("button", {name: "Refresh data"}).click();
+  await waitText(page, "#historyCoverage", "3 observed intervals of 61 · 58 without samples · 6 recorded samples");
+  await waitText(page, "#temperatureSummary", "Recorded sample mean 27.3 °C");
+  await waitText(page, "#temperatureSummary", "Earlier half 25.5 °C (2 intervals) · Later half 31.0 °C (1 interval)");
+  await waitText(page, "#temperatureReference", "Current advisory 29.5 °C");
+  await waitText(page, "#humidityReference", "Current advisory 68.5 %");
+  const drawnReferences = await page.evaluate(() => ["temperatureChart", "humidityChart"].map(id => {
+    const canvas = document.getElementById(id);
+    const context = canvas.getContext("2d");
+    const dash = context.setLineDash;
+    const trace = [];
+    context.setLineDash = function (segments) { trace.push(segments); return dash.call(this, segments); };
+    try { drawCharts(); } finally { context.setLineDash = dash; }
+    return trace;
+  }));
+  assert.deepEqual(drawnReferences, [[[6, 4], []], [[6, 4], []]]);
+  await waitText(page, "#attendanceSummary", "33 check-ins across 7 completed days · 4.7 per day");
+  const today = page.locator("#attendanceDays .attendance-partial");
+  assert.equal(await today.locator("strong").textContent(), "3");
+  assert.match(await today.innerText(), /Today so far/);
+
+  truncated = true;
+  await page.getByRole("button", {name: "Refresh data"}).click();
+  await waitText(page, "#historyCoverage", "Older intervals omitted by the response limit");
+  assert.doesNotMatch(await page.locator("#historyCoverage").textContent(), /without samples/);
+  await waitText(page, "#temperatureSummary", "Comparison unavailable for a limited response");
+
+  unavailable = true;
+  await page.getByRole("button", {name: "Refresh data"}).click();
+  await waitText(page, "#attendanceNote", "Showing records as of");
+  await waitText(page, "#temperatureReference", "Advisory at last update 29.5 °C");
+  assert.equal(await today.locator("strong").textContent(), "3");
+  await page.getByRole("button", {name: "Sign out", exact: true}).click();
+  await page.getByRole("heading", {name: "Staff sign in"}).waitFor();
+  assert.equal(await page.locator("#attendanceDays li").count(), 0);
 });
 
 test("staff forms register, edit, renew, filter and assign member and walk-in cards", async t => {
@@ -475,11 +541,13 @@ test("public floor renders aggregate data and generic feedback through a connect
   assert.equal(await board.evaluate(() => document.documentElement.scrollHeight === innerHeight), true);
   assert.equal(await board.getByText("Synthetic Private Floor Member").count(), 0);
   assert.equal((await board.request.get("/api/dashboard/live")).status(), 401);
+  assert.equal((await board.request.get("/api/dashboard/attendance")).status(), 401);
   reject = true;
   await waitText(board, "#sync", "Last reported");
   await waitText(board, "#connection", "Connection interrupted");
   await waitText(board, "#reading", "Last reported readings");
   await waitText(board, "#occupancyNote", "Last reported count");
+  await waitText(board, "#floorGuidance", "Ask the front desk for current information");
   assert.equal(await board.locator("#people").textContent(), String(occupancy));
   const restored = performance.now();
   reject = false;
