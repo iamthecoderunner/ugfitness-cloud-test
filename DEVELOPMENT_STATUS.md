@@ -1,5 +1,11 @@
 # UG Fitness development checkpoint
 
+## Patch 05C acceptance review
+
+- `fix/patch05c-acceptance` starts at `7160ce7`. Android staff can interpret the effective advisories for a fresh reading when the Environment Sensor is reporting online. The interfaces qualify recorded occupancy and environmental readings during a device interruption even when the backend is connected. [Reporting and API notes](docs/patch05c-contextual-insights.md)
+- Recorded attendance shows completed-day bars, member and walk-in breakdowns, the highest recorded completed-day count, and today's partial count. Environmental charts give each statistic a label and report observed interval coverage. The floor displays guidance alongside occupancy, and narrow device rows keep the status badges intact.
+- The isolated review passed 58 Python tests, 11 Chromium scenarios and 13 Flutter tests with clean analysis. Eight sampled browser views reported zero axe violations and zero incomplete checks. The floor fit 1280 × 720, and keyboard focus entered the workspace at 320 CSS px with 200% text. Captures and regressions used synthetic fixtures.
+
 ## Patch 05C contextual insights review
 
 - `fix/patch05c-contextual-insights` starts at `5ee9873`. Staff Dashboard explains crowd conditions, advisory thresholds, device interruptions and retained readings. The floor display and UG Monitor use their existing aggregate feeds for member guidance. Recorded attendance shows seven completed Manila dates and today's partial check-in count separately.

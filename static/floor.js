@@ -45,23 +45,29 @@ async function refresh() {
     if (!Number.isInteger(snapshot.people) || snapshot.people < 0 || !crowdLevels.has(snapshot.crowd)) {
       throw new Error("Invalid floor snapshot");
     }
+    const readerReporting = snapshot.reporting?.reader === true;
+    display.dataset.readerUnconfirmed = String(!readerReporting);
     show("people", snapshot.people);
     document.getElementById("people").dataset.empty = "false";
-    show("occupancyNote", "People inside");
+    show("occupancyNote", readerReporting ? "People inside" : "Recorded count may be incomplete");
     crowd.dataset.level = crowdLevels.get(snapshot.crowd);
     show("crowd", snapshot.crowd);
-    show("floorGuidance", snapshot.crowd === "High"
+    show("floorGuidance", !readerReporting
+      ? "Card reader reporting unconfirmed. Ask the front desk for current availability."
+      : snapshot.crowd === "High"
       ? "Ask the front desk about available workout areas. Occupancy is estimated from recorded visits."
       : occupancyBasis);
     showMeasurement("temp", snapshot.celsius, 1);
     showMeasurement("humidity", snapshot.humidity, 0);
     hasReading = Number.isFinite(snapshot.celsius) || Number.isFinite(snapshot.humidity);
     const olderSample = /^Last sample (\d+) min ago$/.exec(snapshot.sample_label ?? "");
-    display.dataset.sampleState = olderSample && hasReading ? "stale" : "current";
-    const sampleLabel = snapshot.sample_label === "Sample received within the last minute"
-      ? "Sample received within the last minute"
-      : olderSample ? `Last reported sample · ${olderSample[1]} min ago. Ask staff for current conditions.` : "Reading time unavailable";
-    show("reading", hasReading ? sampleLabel : "");
+    const freshLabel = snapshot.sample_label === "Sample received within the last minute";
+    const currentSample = freshLabel && snapshot.reporting?.sensor === true;
+    display.dataset.sampleState = hasReading && !currentSample ? "stale" : "current";
+    const sampleLabel = currentSample ? snapshot.sample_label
+      : olderSample ? `Last reported sample · ${olderSample[1]} min ago. Ask staff for current conditions.`
+      : "Current conditions unconfirmed. Ask staff for current readings.";
+    show("reading", hasReading ? sampleLabel : "No current readings. Ask staff for indoor conditions.");
     const result = feedbackResults.get(snapshot.feedback);
     entrance.dataset.result = result || "idle";
     show("scan", result ? snapshot.feedback : "Tap your card");
@@ -83,6 +89,7 @@ async function refresh() {
       show("reading", hasReading ? "Last reported readings" : "");
     }
     entrance.dataset.result = "idle";
+    display.dataset.readerUnconfirmed = "true";
     show("scan", "Reader status unavailable");
     show("floorGuidance", lastUpdated
       ? "Showing last reported conditions. Ask the front desk for current information."

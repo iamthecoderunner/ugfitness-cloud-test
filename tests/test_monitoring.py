@@ -144,6 +144,7 @@ class MonitoringTests(PostgreSQLTest):
         latest = self.request("GET", "/api/comfort/latest").json
         self.assertEqual((latest["temperature_c"], latest["humidity"]), (31.75, 78.5))
         self.assertEqual(latest["advisory_thresholds"], expected)
+        self.assertGreaterEqual(latest["sample_age_seconds"], 0)
         history = self.request("GET", "/api/comfort/history?hours=1&bucket_minutes=1").json
         self.assertEqual(history["advisory_thresholds"], expected)
         self.assertEqual(sum(row["sample_count"] for row in history["readings"]), 2)
@@ -189,10 +190,11 @@ class MonitoringTests(PostgreSQLTest):
         self.assertEqual(result.json["time_zone"], "Asia/Manila")
         days = result.json["days"]
         self.assertEqual(len(days), 8)
-        self.assertEqual(days[0], {"date": "2026-03-30", "check_ins": 0, "complete": True})
+        self.assertEqual(days[0], {"date": "2026-03-30", "check_ins": 0, "complete": True,
+                                   "member_check_ins": 0, "walkin_check_ins": 0})
         self.assertEqual(days[-2:], [
-            {"date": "2026-04-05", "check_ins": 2, "complete": True},
-            {"date": "2026-04-06", "check_ins": 1, "complete": False},
+            {"date": "2026-04-05", "check_ins": 2, "complete": True, "member_check_ins": 2, "walkin_check_ins": 0},
+            {"date": "2026-04-06", "check_ins": 1, "complete": False, "member_check_ins": 0, "walkin_check_ins": 1},
         ])
         self.assertEqual(sum(day["check_ins"] for day in days), 3)
         self.assertNotIn("Private", result.get_data(as_text=True))
@@ -228,3 +230,18 @@ class MonitoringTests(PostgreSQLTest):
         for value in ("Private Synthetic Member", "PRIVATE-CODE", uid):
             self.assertNotIn(value, public.get_data(as_text=True))
             self.assertNotIn(value, board.get_data(as_text=True))
+
+        with_context = "/api/floor?view=remote&context=1"
+        healthy = self.request("GET", with_context)
+        self.assertEqual(healthy.json["reporting"], {"reader": True, "sensor": True})
+        with self.connect() as conn:
+            conn.execute("UPDATE iot_nodes SET last_seen_at=NOW()-INTERVAL '2 minutes' WHERE node_code='RFID-01'")
+            conn.execute("UPDATE iot_nodes SET enabled=false WHERE node_code='COMFORT-01'")
+        interrupted = self.request("GET", with_context)
+        self.assertEqual(interrupted.status_code, 200)
+        self.assertEqual(interrupted.json["reporting"], {"reader": False, "sensor": False})
+        self.assertEqual(set(interrupted.json), set(public.json) | {"reporting"})
+        self.assertEqual((interrupted.json["people"], interrupted.json["celsius"]), (1, 23.5))
+        self.assertLess(interrupted.json["sample_age_seconds"], 60)
+        for value in ("RFID-01", "COMFORT-01", "Private Synthetic Member", "PRIVATE-CODE", uid):
+            self.assertNotIn(value, interrupted.get_data(as_text=True))

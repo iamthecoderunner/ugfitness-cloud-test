@@ -12,7 +12,7 @@ body {
   --floor-gap: clamp(.875rem, 1.6vw, 1.75rem);
   --floor-inset: clamp(1.125rem, 2.6vw, 3.5rem);
   display: grid;
-  grid-template-rows: auto 1fr auto auto;
+  grid-template-rows: auto 1fr auto;
   gap: var(--floor-gap);
   width: min(100%, 121rem);
   min-height: 100vh;
@@ -82,15 +82,16 @@ body {
 [data-connection="disconnected"] .floor-link-state { color: var(--ug-error); }
 
 #sync,
-.floor-sample,
-.floor-footer {
+.floor-sample {
   color: var(--ug-muted);
   font-size: clamp(.875rem, 1.08vw, 1.26rem);
   font-variant-numeric: tabular-nums;
 }
 
 #sync:empty, .floor-sample:empty { display: none; }
-[data-connection="stale"] #occupancyNote, [data-sample-state="stale"] .floor-sample { color: var(--ug-warning); }
+[data-connection="stale"] #occupancyNote,
+[data-reader-unconfirmed="true"] #occupancyNote,
+[data-sample-state="stale"] .floor-sample { color: var(--ug-warning); }
 
 .floor-board {
   display: grid;
@@ -148,6 +149,14 @@ body {
 #crowd[data-level="low"] { color: var(--ug-success); }
 #crowd[data-level="moderate"] { color: var(--ug-warning); }
 #crowd[data-level="high"] { color: var(--ug-error); }
+
+.floor-guidance {
+  margin: .55rem 0 0;
+  color: var(--ug-text);
+  font-size: clamp(1rem, 1.42vw, 1.6rem);
+  font-weight: 650;
+  line-height: 1.28;
+}
 
 .floor-measurements {
   display: grid;
@@ -225,8 +234,6 @@ body {
 
 #scan[data-result="accepted"] { color: var(--ug-success); }
 #scan[data-result="attention"] { color: var(--ug-warning); }
-
-.floor-footer { align-self: center; }
 
 @media (max-width: 47.99rem) {
   .floor-shell { grid-template-rows: auto; }

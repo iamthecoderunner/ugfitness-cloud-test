@@ -122,13 +122,13 @@
           <figcaption id="temperatureCaption">Temperature (°C)</figcaption>
           <canvas id="temperatureChart" role="img" aria-labelledby="temperatureCaption" aria-describedby="temperatureSummary temperatureReference historyCoverage"></canvas>
           <p id="temperatureReference" class="chart-reference small"></p>
-          <p id="temperatureSummary" class="small muted"></p>
+          <div id="temperatureSummary" class="history-statistics small"></div>
         </figure>
         <figure>
           <figcaption id="humidityCaption">Relative humidity (%)</figcaption>
           <canvas id="humidityChart" role="img" aria-labelledby="humidityCaption" aria-describedby="humiditySummary humidityReference historyCoverage"></canvas>
           <p id="humidityReference" class="chart-reference small"></p>
-          <p id="humiditySummary" class="small muted"></p>
+          <div id="humiditySummary" class="history-statistics small"></div>
         </figure>
       </div>
       <p id="historyCoverage" class="history-coverage small muted" hidden></p>
@@ -161,7 +161,13 @@
       <p id="attendanceNote" class="small muted" role="status">Checking recorded check-ins</p>
       <div id="attendanceData" hidden>
         <p id="attendanceSummary" class="small"></p>
-        <ol id="attendanceDays" class="attendance-days" role="list" aria-label="Daily recorded check-ins"></ol>
+        <p id="attendanceBreakdown" class="small muted"></p>
+        <p id="attendancePeak" class="small"></p>
+        <div class="attendance-days-layout">
+          <ol id="attendanceDays" class="attendance-days" role="list" aria-label="Recorded check-ins on completed days"></ol>
+          <div id="attendanceToday" class="attendance-partial" role="group" aria-label="Today's partial attendance"></div>
+        </div>
+        <p class="small muted attendance-zero">Zero means no check-ins were recorded.</p>
       </div>
     </article>
     <article class="card bands hidden" id="bands">

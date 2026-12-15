@@ -21,8 +21,10 @@ let activeView = "monitor";
 let historyData = null;
 let historyState = "waiting";
 let environmentSample = null;
+let environmentReceivedAt = 0;
 let sampleRefreshFailed = false;
 let crowdLevel = null;
+let liveDevices = [];
 let attendanceAsOf = null;
 let bandsDirty = false;
 
@@ -44,6 +46,7 @@ function setMetric(id, value, missingText) {
 
 function resetMetrics() {
   crowdLevel = environmentSample = null;
+  liveDevices = [];
   sampleRefreshFailed = false;
   setMetric("occupancy", null, "Checking count");
   setMetric("tempC", null, "Checking sensor");
@@ -166,7 +169,9 @@ function showLogin(message = "") {
     $("historyFreshness").textContent = "";
     $("attendanceData").hidden = true;
     $("attendanceDays").replaceChildren();
-    $("attendanceSummary").textContent = "";
+    for (const id of ["attendanceSummary", "attendanceBreakdown", "attendancePeak", "attendanceToday"]) {
+      $(id).replaceChildren();
+    }
     $("attendanceNote").textContent = "Checking recorded check-ins";
     resetMetrics();
     renderFeedSummary("deviceSummary", "Checking devices");
@@ -307,47 +312,64 @@ function renderSync() {
     return item;
   }));
   const liveRetained = groups.live.failed && Boolean(groups.live.lastSuccess);
-  $("occupancyContext").textContent = liveRetained ? "Last reported count" : "People checked in";
+  const readers = liveDevices.filter(node => (node.node_type ?? node.node_code?.split("-")[0]) === "RFID" &&
+    node.node_status !== "DISABLED");
+  const readersReporting = readers.length > 0 && readers.every(node => node.node_status === "ONLINE");
+  const countUnconfirmed = crowdLevel !== null && !readersReporting;
+  $("occupancyContext").textContent = liveRetained ? "Last reported count"
+    : countUnconfirmed ? "Recorded count · May be incomplete" : "People checked in";
   $("crowdRetained").hidden = !liveRetained;
   if (groups.live.failed && !groups.live.lastSuccess) {
     setMetric("occupancy", null, "Count unavailable");
     $("crowd").textContent = "Level unavailable";
   }
-  const crowdAdvice = liveRetained ? "Confirm recent visits before using the last reported count to guide arrivals."
+  const crowdAdvice = countUnconfirmed
+    ? "Card reader reporting is unconfirmed. Verify recent check-ins and the floor before guiding arrivals."
+    : liveRetained ? "Confirm recent visits before using the last reported count to guide arrivals."
     : crowdLevel === "HIGH" ? "Check the gym floor and direct arrivals to available workout areas."
     : crowdLevel === "MODERATE" ? "Check equipment availability in the busiest areas."
     : "";
-  renderFeedSummary("crowdInsight", crowdAdvice);
+  renderFeedSummary("crowdInsight", crowdAdvice, countUnconfirmed || liveRetained ? "warning" : "neutral");
   const sampleTime = environmentSample?.recorded_at;
   const time = Date.parse(sampleTime);
-  const stale = Boolean(environmentSample && (sampleRefreshFailed || Date.now() - time >= 60_000));
-  $("readingAt").classList.toggle("stale-reading", stale);
+  const reportedAge = environmentSample?.sample_age_seconds;
+  const seconds = Number.isFinite(reportedAge) && reportedAge >= 0
+    ? reportedAge + (performance.now() - environmentReceivedAt) / 1000 : (Date.now() - time) / 1000;
+  const hasAge = Number.isFinite(seconds) && seconds >= 0;
+  const stale = hasAge && seconds >= 60;
+  const sensorReporting = liveDevices.some(node => node.node_code === "COMFORT-01" && node.node_status === "ONLINE");
+  const current = !sampleRefreshFailed && sensorReporting && hasAge && !stale;
+  const unconfirmed = Boolean(environmentSample && !current);
+  $("readingAt").classList.toggle("stale-reading", unconfirmed);
   for (const indicator of document.querySelectorAll(".conditions-card .reading-stale")) {
-    indicator.hidden = !stale;
-    indicator.textContent = sampleRefreshFailed ? "Last reported" : "Stale";
+    indicator.hidden = !unconfirmed;
+    indicator.textContent = sampleRefreshFailed ? "Last reported" : stale ? "Stale" : "Unconfirmed";
+  }
+  if (hasAge) {
+    const label = stale && !sampleRefreshFailed ? "Stale sample" : current ? "Sample" : "Last reported sample";
+    $("readingAt").textContent = `${label} · ${ageLabel(Date.now() - seconds * 1000)}`;
+  } else {
+    $("readingAt").textContent = environmentSample ? "Reading time unavailable" : "";
   }
   if (Number.isFinite(time)) {
-    const label = sampleRefreshFailed ? "Last reported sample" : stale ? "Stale sample" : "Sample";
-    $("readingAt").textContent = `${label} · ${ageLabel(sampleTime)}`;
     $("readingAt").title = fmt(sampleTime) + " PHT";
   } else {
-    $("readingAt").textContent = environmentSample
-      ? sampleRefreshFailed ? "Last reported sample · time unavailable" : "Reading time unavailable"
-      : "";
     $("readingAt").removeAttribute("title");
   }
-  renderEnvironmentInsight(stale, Number.isFinite(time));
+  renderEnvironmentInsight(current, sensorReporting);
   for (const timestamp of $("nodesBody").querySelectorAll("time")) timestamp.textContent = ageLabel(timestamp.dateTime);
   const freshness = $("readingAt").textContent;
   if ($("historyFreshness").textContent !== freshness) $("historyFreshness").textContent = freshness;
-  $("historyFreshness").classList.toggle("stale-reading", stale);
+  $("historyFreshness").classList.toggle("stale-reading", unconfirmed);
 }
 
-function renderEnvironmentInsight(stale, hasTime) {
+function renderEnvironmentInsight(current, sensorReporting) {
   if (!environmentSample) {
     renderFeedSummary("environmentInsight", "");
-  } else if (stale || !hasTime) {
-    renderFeedSummary("environmentInsight", "Confirm a fresh sensor sample before acting on these readings.", "warning");
+  } else if (!current) {
+    const advice = sensorReporting ? "Confirm a fresh sensor sample before acting on these readings."
+      : "Check Environment Sensor reporting and confirm a fresh sample before acting.";
+    renderFeedSummary("environmentInsight", `Current conditions unconfirmed. ${advice}`, "warning");
   } else {
     const thresholds = environmentSample.advisory_thresholds;
     const metrics = [
@@ -489,10 +511,13 @@ function deviceIdentity(node) {
   const identity = document.createElement("div");
   const label = document.createElement("strong");
   const code = document.createElement("small");
+  const location = document.createElement("small");
   label.textContent = deviceNames.get(node.node_type) ?? deviceNames.get(node.node_code) ?? "Gym device";
   code.textContent = node.node_code;
   code.className = "device-code";
-  identity.append(label, code);
+  location.className = "device-location";
+  location.textContent = node.location || "Location not set";
+  identity.append(label, code, location);
   return identity;
 }
 
@@ -514,6 +539,7 @@ async function refreshFacility(current) {
   if (comfort) {
     const available = comfort.reading !== null;
     environmentSample = available ? comfort : null;
+    environmentReceivedAt = performance.now();
     setMetric("tempC", available ? comfort.temperature_c.toFixed(1) + " °C" : null, "No reading yet");
     $("tempF").textContent = available ? comfort.temperature_f.toFixed(1) + " °F" : "";
     setMetric("humidity", available ? comfort.humidity.toFixed(1) + " %" : null, "No reading yet");
@@ -522,6 +548,7 @@ async function refreshFacility(current) {
     setMetric("tempC", null, "Reading unavailable");
     setMetric("humidity", null, "Reading unavailable");
   }
+  liveDevices = devices?.nodes ?? [];
   if (devices) {
     const active = devices.nodes.filter(node => node.node_status !== "DISABLED");
     const online = active.filter(node => node.node_status === "ONLINE").length;
@@ -560,27 +587,51 @@ async function refreshFacility(current) {
   if (results.some(result => result.status === "rejected")) throw new Error("Facility refresh incomplete");
 }
 
+function attendanceBreakdown(days) {
+  if (!days.every(day => Number.isSafeInteger(day.member_check_ins) && Number.isSafeInteger(day.walkin_check_ins))) {
+    return "Member and walk-in counts unavailable";
+  }
+  const members = days.reduce((sum, day) => sum + day.member_check_ins, 0);
+  const walkins = days.reduce((sum, day) => sum + day.walkin_check_ins, 0);
+  return `${members} member · ${walkins} walk-in`;
+}
+
 async function refreshAttendance(current) {
   try {
     const {days, as_of: asOf} = await api("/api/dashboard/attendance");
     if (!current()) return;
     const completed = days.filter(day => day.complete);
-    if (!completed.length || !Number.isFinite(Date.parse(asOf))) throw new Error("Incomplete attendance summary");
+    const today = days.find(day => !day.complete);
+    if (!completed.length || !today || !Number.isFinite(Date.parse(asOf))) throw new Error("Incomplete attendance summary");
     const total = completed.reduce((sum, day) => sum + day.check_ins, 0);
+    const peak = Math.max(...completed.map(day => day.check_ins));
+    const peakDays = completed.filter(day => day.check_ins === peak);
     $("attendanceSummary").textContent = `${total} check-ins across ${completed.length} completed days` +
       ` · ${(total / completed.length).toFixed(1)} per day`;
-    $("attendanceDays").replaceChildren(...days.map(day => {
+    $("attendanceBreakdown").textContent = attendanceBreakdown(completed);
+    $("attendancePeak").textContent = `Highest recorded completed day ${peak}` + (peak === 0 ? ""
+      : peakDays.length === 1 ? ` · ${historyDay.format(new Date(peakDays[0].date))}` : ` · ${peakDays.length} days tied`);
+    $("attendanceDays").replaceChildren(...completed.map(day => {
       const cell = document.createElement("li");
       const date = document.createElement("time");
       const count = document.createElement("strong");
-      cell.classList.toggle("attendance-partial", !day.complete);
+      const track = document.createElement("div");
+      const bar = document.createElement("span");
       date.dateTime = day.date;
       date.textContent = historyDay.format(new Date(day.date));
       count.textContent = day.check_ins;
-      cell.append(date, count);
-      if (!day.complete) cell.append("Today so far");
+      track.className = "attendance-bar";
+      track.setAttribute("aria-hidden", "true");
+      bar.style.inlineSize = `${peak > 0 ? day.check_ins / peak * 100 : 0}%`;
+      track.append(bar);
+      cell.append(date, count, track);
       return cell;
     }));
+    const partialTitle = document.createElement("span");
+    partialTitle.textContent = `Today so far · ${historyDay.format(new Date(today.date))}`;
+    const partialCount = document.createElement("strong");
+    partialCount.textContent = `${today.check_ins} check-ins`;
+    $("attendanceToday").replaceChildren(partialTitle, partialCount, attendanceBreakdown([today]));
     attendanceAsOf = asOf;
     $("attendanceNote").textContent = `Recorded check-ins · Philippine time · Updated ${fmt(asOf)} PHT`;
     $("attendanceData").hidden = false;
@@ -616,6 +667,7 @@ async function refreshHistory(current) {
     const expected = hasServerWindow ? Math.ceil((end - start) / interval) : Math.floor((end - start) / interval) + 1;
     historyData = {
       rows, hours, bucket, interval, start, end, windowStart, expected: Math.max(expected, rows.length),
+      hasServerWindow,
       thresholds: result.advisory_thresholds, truncated: result.window?.truncated === true,
     };
     historyState = rows.length ? "ready" : "empty";
@@ -656,9 +708,11 @@ function renderHistory() {
     const observed = rows.length + " observed " + (rows.length === 1 ? "interval" : "intervals");
     const samples = rows.every(row => Number.isSafeInteger(row.sample_count) && row.sample_count > 0)
       ? ` · ${rows.reduce((total, row) => total + row.sample_count, 0)} recorded samples` : "";
+    const percentage = (rows.length / historyData.expected * 100).toFixed(1);
+    const basis = historyData.hasServerWindow ? "observed interval coverage" : "estimated interval coverage";
     coverage.textContent = historyData.truncated
       ? `${observed} shown · Older intervals omitted by the response limit${samples}`
-      : `${observed} of ${historyData.expected}${missing ? ` · ${missing} without samples` : ""}${samples}`;
+      : `${percentage}% ${basis} · ${observed} of ${historyData.expected}${missing ? ` · ${missing} without samples` : ""}${samples}`;
   } else {
     coverage.textContent = "";
   }
@@ -716,8 +770,24 @@ function renderHistoryStats(field, unit, summaryId, referenceId) {
       `Later half ${mean(later).toFixed(1)} ${unit} (${intervalLabel(later.length)})`
     : "Comparison needs available intervals in both halves.";
   const basis = weighted ? "Recorded sample mean" : "Mean of observed intervals";
-  $(summaryId).textContent = `Latest interval ${values.at(-1).toFixed(1)} ${unit} · Range ${range} ${unit} of interval averages · ` +
-    `${basis} ${mean(rows).toFixed(1)} ${unit} · ${comparison}`;
+  const statistics = document.createElement("dl");
+  for (const [label, value] of [
+    ["Latest interval", `${values.at(-1).toFixed(1)} ${unit}`],
+    ["Range of interval averages", `${range} ${unit}`],
+    [basis, `${mean(rows).toFixed(1)} ${unit}`],
+  ]) {
+    const entry = document.createElement("div");
+    const term = document.createElement("dt");
+    const description = document.createElement("dd");
+    term.textContent = label;
+    description.textContent = value;
+    entry.append(term, description);
+    statistics.append(entry);
+  }
+  const comparisonNote = document.createElement("p");
+  comparisonNote.className = "history-comparison muted";
+  comparisonNote.textContent = comparison;
+  $(summaryId).replaceChildren(statistics, comparisonNote);
 }
 
 const historyClock = new Intl.DateTimeFormat("en-PH", {

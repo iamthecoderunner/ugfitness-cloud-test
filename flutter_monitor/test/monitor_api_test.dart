@@ -29,6 +29,7 @@ void main() {
         client: MockClient((request) async {
           expect(request.url.path, '/api/floor');
           expect(request.url.queryParameters['view'], 'remote');
+          expect(request.url.queryParameters['context'], '1');
           expect(request.headers['Authorization'], isNull);
           return jsonResponse(floorJson);
         }),
@@ -39,6 +40,8 @@ void main() {
       expect(view.celsius, 24.5);
       expect(view.humidity, 58);
       expect(view.devices, isEmpty);
+      expect(view.readerReporting, isNull);
+      expect(view.temperatureAdvisory, isNull);
       expect(view.hasStaleSample(view.receivedAt), isTrue);
     },
   );
@@ -65,9 +68,10 @@ void main() {
   );
 
   test(
-    'bears staff token only for the node request and surfaces session expiry',
+    'scopes the staff token to private requests and uses the advisory sample',
     () async {
       var deny = false;
+      var legacy = false;
       final api = MonitorApi(
         base,
         client: MockClient((request) async {
@@ -82,19 +86,43 @@ void main() {
             expect(request.headers['Authorization'], isNull);
             return jsonResponse(floorJson);
           }
-          expect(request.url.path, '/api/nodes');
           expect(request.headers['Authorization'], 'Bearer fixture-token');
-          if (deny) return jsonResponse({}, 401);
+          if (request.url.path == '/api/comfort/latest') {
+            if (deny) return jsonResponse({}, 401);
+            if (legacy) return jsonResponse({}, 404);
+            return jsonResponse({
+              'temperature_c': 31.6,
+              'humidity': 70,
+              'sample_age_seconds': 8,
+              'advisory_thresholds': {
+                'temperature_c': 30.25,
+                'humidity_percent': 75,
+              },
+            });
+          }
+          expect(request.url.path, '/api/nodes');
           return jsonResponse({
             'nodes': [
               {'node_code': 'RFID-01', 'node_status': 'ONLINE'},
+              {'node_code': 'COMFORT-01', 'node_status': 'ONLINE'},
             ],
           });
         }),
       );
       addTearDown(api.dispose);
       final staff = await api.signIn('staff', 'synthetic password');
-      expect((await api.refresh(staff: staff)).devices.single.code, 'RFID-01');
+      final view = await api.refresh(staff: staff);
+      expect(view.devices.first.code, 'RFID-01');
+      expect(view.readerReporting, isTrue);
+      expect(view.sensorReporting, isTrue);
+      expect(view.celsius, 31.6);
+      expect(view.temperatureAdvisory, 30.25);
+      expect(view.humidityAdvisory, 75);
+      expect(view.hasStaleSample(view.receivedAt), isFalse);
+      legacy = true;
+      final fallback = await api.refresh(staff: staff);
+      expect(fallback.celsius, 24.5);
+      expect(fallback.temperatureAdvisory, isNull);
       deny = true;
       await expectLater(
         api.refresh(staff: staff),

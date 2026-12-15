@@ -16,6 +16,7 @@ http.Response floor({String crowd = 'Low', int sampleAge = 120}) =>
         'celsius': 25,
         'humidity': 62,
         'sample_age_seconds': sampleAge,
+        'reporting': {'reader': true, 'sensor': true},
         'feedback': 'Private entrance detail',
       }),
       200,
@@ -43,8 +44,12 @@ void main() {
     expect(find.text('Estimated occupancy'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Relative humidity'), 160);
     expect(find.text('62.0 %'), findsOneWidget);
-    await tester.scrollUntilVisible(find.byTooltip('Staff sign in'), -160);
-    await tester.tap(find.byTooltip('Staff sign in'));
+    final scroll = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    scroll.jumpTo(scroll.minScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Staff sign in').hitTestable());
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNWidgets(2));
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
@@ -154,7 +159,7 @@ void main() {
     );
     expect(find.text('Last reported'), findsNWidgets(2));
     expect(
-      find.text('Ask staff for current indoor conditions.'),
+      find.textContaining('Ask staff for current indoor conditions.'),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -186,6 +191,100 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, 2);
   });
+
+  testWidgets(
+    'connected staff readings are advisory only while sensor reporting and freshness agree',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 1050);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var reader = 'ONLINE';
+      var sensor = 'ONLINE';
+      var age = 8;
+      final api = MonitorApi(
+        Uri.parse('https://fixture.example'),
+        client: MockClient((request) async {
+          if (request.url.path == '/api/floor')
+            return floor(crowd: 'High', sampleAge: age);
+          final payload = switch (request.url.path) {
+            '/api/auth/login' => {
+              'token': 'synthetic',
+              'user': {'full_name': 'Fixture Staff'},
+            },
+            '/api/nodes' => {
+              'nodes': [
+                {'node_code': 'RFID-01', 'node_status': reader},
+                {'node_code': 'COMFORT-01', 'node_status': sensor},
+              ],
+            },
+            '/api/comfort/latest' => {
+              'temperature_c': 31.6,
+              'humidity': 70,
+              'sample_age_seconds': age,
+              'advisory_thresholds': {
+                'temperature_c': 30.25,
+                'humidity_percent': 75,
+              },
+            },
+            _ => throw StateError('Unexpected route'),
+          };
+          return http.Response(jsonEncode(payload), 200);
+        }),
+      );
+      await tester.pumpWidget(MonitorApp(api: api));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Staff sign in'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).at(0), 'staff');
+      await tester.enterText(
+        find.byType(TextField).at(1),
+        'synthetic password',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pumpAndSettle();
+      final interpretation = find.textContaining(
+        'Temperature at or above the 30.25 °C advisory',
+      );
+      expect(interpretation, findsOneWidget);
+      expect(
+        find.textContaining('Check ventilation and verify the next reading'),
+        findsOneWidget,
+      );
+      expect(find.text('31.6 °C'), findsOneWidget);
+
+      reader = 'OFFLINE';
+      sensor = 'STALE';
+      await tester.tap(find.byTooltip('Refresh now'));
+      await tester.pumpAndSettle();
+      expect(find.text('Connected'), findsOneWidget);
+      expect(
+        find.textContaining('The count may be incomplete'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Current conditions unconfirmed'),
+        findsOneWidget,
+      );
+      expect(find.text('31.6 °C'), findsOneWidget);
+      expect(interpretation, findsNothing);
+
+      sensor = 'ONLINE';
+      age = 120;
+      await tester.tap(find.byTooltip('Refresh now'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Stale sample'), findsOneWidget);
+      expect(interpretation, findsNothing);
+
+      age = 8;
+      reader = 'ONLINE';
+      await tester.tap(find.byTooltip('Refresh now'));
+      await tester.pumpAndSettle();
+      expect(interpretation, findsOneWidget);
+      expect(find.textContaining('The count may be incomplete'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'staff layout shows real device status and clears it on session expiry',

@@ -826,15 +826,20 @@ def attendance():
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute("SET TRANSACTION READ ONLY;")
         cur.execute("""
-            SELECT (check_in_at AT TIME ZONE 'Asia/Manila')::date AS visit_date, COUNT(*)
+            SELECT (check_in_at AT TIME ZONE 'Asia/Manila')::date AS visit_date, COUNT(*),
+                   COUNT(*) FILTER (WHERE member_id IS NOT NULL),
+                   COUNT(*) FILTER (WHERE walkin_id IS NOT NULL)
             FROM visits
             WHERE check_in_at >= %s AND check_in_at < %s
             GROUP BY visit_date;
         """, (start, as_of))
-        counts = dict(cur.fetchall())
-    return jsonify(status="ok", as_of=iso(as_of), time_zone=PHILIPPINE_TZ.key, days=[
-        dict(date=iso(day), check_ins=counts.get(day, 0), complete=day < today) for day in days
-    ])
+        counts = {day: (total, members, walkins) for day, total, members, walkins in cur.fetchall()}
+    daily = []
+    for day in days:
+        total, members, walkins = counts.get(day, (0, 0, 0))
+        daily.append(dict(date=iso(day), check_ins=total, member_check_ins=members,
+                          walkin_check_ins=walkins, complete=day < today))
+    return jsonify(status="ok", as_of=iso(as_of), time_zone=PHILIPPINE_TZ.key, days=daily)
 
 
 @app.get("/api/occupancy")
@@ -903,11 +908,27 @@ def recent_activity():
     } for r in rows]})
 
 
+def node_reporting_limits():
+    return (int(os.environ.get("NODE_ONLINE_SECONDS", "60")),
+            int(os.environ.get("NODE_STALE_SECONDS", "180")))
+
+
+def node_status(enabled, seconds, online_s, stale_s):
+    if not enabled:
+        return "DISABLED"
+    if seconds is None:
+        return "UNKNOWN"
+    if seconds <= online_s:
+        return "ONLINE"
+    if seconds <= stale_s:
+        return "STALE"
+    return "OFFLINE"
+
+
 @app.get("/api/nodes")
 @require_auth
 def nodes():
-    online_s = int(os.environ.get("NODE_ONLINE_SECONDS", "60"))
-    stale_s = int(os.environ.get("NODE_STALE_SECONDS", "180"))
+    limits = node_reporting_limits()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -923,21 +944,10 @@ def nodes():
 
     result = []
     for r in rows:
-        seconds = float(r[6]) if r[6] is not None else None
-        if not r[4]:
-            status = "DISABLED"
-        elif r[5] is None:
-            status = "UNKNOWN"
-        elif seconds <= online_s:
-            status = "ONLINE"
-        elif seconds <= stale_s:
-            status = "STALE"
-        else:
-            status = "OFFLINE"
         result.append({
             "node_code": r[0], "node_type": r[1], "location": r[2],
             "firmware_version": r[3], "enabled": r[4],
-            "node_status": status, "last_seen_at": iso(r[5]),
+            "node_status": node_status(r[4], r[6], *limits), "last_seen_at": iso(r[5]),
         })
     return jsonify({"status": "ok", "nodes": result})
 
@@ -950,7 +960,8 @@ def latest_comfort():
             cur.execute(
                 """
                 SELECT n.node_code, n.location, n.last_seen_at,
-                       c.temperature_c, c.humidity_percent, c.recorded_at
+                       c.temperature_c, c.humidity_percent, c.recorded_at,
+                       EXTRACT(EPOCH FROM (NOW() - c.recorded_at))
                 FROM iot_nodes n
                 LEFT JOIN LATERAL (
                     SELECT temperature_c, humidity_percent, recorded_at
@@ -980,6 +991,7 @@ def latest_comfort():
         "temperature_c": round(c, 2),
         "humidity": round(h, 2),
         "recorded_at": iso(row[5]),
+        "sample_age_seconds": max(0, int(row[6])),
         "last_seen_at": iso(row[2]),
         "advisory_thresholds": thresholds,
     })
@@ -1530,7 +1542,7 @@ def floor_board():
     return render_template("floor.html", environment='Facility monitor')
 
 
-def floor_response(people, crowd, sample, scan, remote=False):
+def floor_response(people, crowd, sample, scan, remote=False, reporting=None):
     feedback = None
     if scan:
         feedback = {"CHECK_IN": "Check-in recorded", "CHECKED_IN": "Check-in recorded",
@@ -1546,13 +1558,34 @@ def floor_response(people, crowd, sample, scan, remote=False):
         payload.update(recorded_at=iso(sample[3]) if sample else None, sample_age_seconds=age)
     else:
         payload["feedback"] = feedback
+    if reporting is not None:
+        payload["reporting"] = reporting
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store"
     return response
 
+
+def floor_reporting(cur):
+    limits = node_reporting_limits()
+    cur.execute("""
+        SELECT node_type, enabled, EXTRACT(EPOCH FROM (NOW() - last_seen_at)), node_code = 'COMFORT-01'
+        FROM iot_nodes WHERE node_type = 'RFID' OR node_code = 'COMFORT-01';
+    """)
+    readers = []
+    sensor_online = False
+    for kind, enabled, seconds, is_sensor in cur.fetchall():
+        online = node_status(enabled, seconds, *limits) == "ONLINE"
+        if kind == "RFID" and enabled:
+            readers.append(online)
+        if is_sensor:
+            sensor_online = online
+    return dict(reader=bool(readers) and all(readers), sensor=sensor_online)
+
+
 @app.get("/api/floor")
 def api_floor():
     remote = request.args.get("view") == "remote"
+    with_reporting = request.args.get("context") == "1"
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;")
@@ -1566,9 +1599,10 @@ def api_floor():
                 ORDER BY c.recorded_at DESC, c.id DESC LIMIT 1;
                 """)
             sample = cur.fetchone()
+            reporting = floor_reporting(cur) if with_reporting else None
             scan = None
             if not remote:
                 cur.execute("""SELECT result_code FROM rfid_scan_events WHERE scanned_at >= NOW()-INTERVAL '8 seconds'
                     ORDER BY scanned_at DESC, id DESC LIMIT 1""")
                 scan = cur.fetchone()
-    return floor_response(people, crowd, sample, scan, remote=remote)
+    return floor_response(people, crowd, sample, scan, remote=remote, reporting=reporting)

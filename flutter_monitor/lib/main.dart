@@ -360,20 +360,26 @@ class _OccupancyPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final people = snapshot?.people;
     final crowd = snapshot?.crowd.toLowerCase();
+    final readerUnconfirmed =
+        people != null && snapshot?.readerReporting != true;
     final (level, tone) = switch (crowd) {
       'low' => ('Low', MonitorTokens.success),
       'moderate' => ('Moderate', MonitorTokens.warning),
       'high' => ('High', MonitorTokens.error),
       _ => ('Level unavailable', MonitorTokens.secondary),
     };
-    final hint = switch ((stale, crowd, compact)) {
-      (true, _, true) =>
+    final hint = switch ((stale, readerUnconfirmed, crowd, compact)) {
+      (true, _, _, true) =>
         'Last reported count and level. Confirm recent visits before guiding arrivals.',
-      (true, _, false) =>
+      (true, _, _, false) =>
         'Last reported count and level. Check again when live updates return.',
-      (false, 'high', true) =>
+      (false, true, _, true) =>
+        'Card reader reporting is unconfirmed. The count may be incomplete. Verify recent visits and the floor.',
+      (false, true, _, false) =>
+        'Card reader reporting is unconfirmed. The count may be incomplete. Ask the front desk for availability.',
+      (false, false, 'high', true) =>
         'Check the gym floor and direct arrivals to available workout areas.',
-      (false, 'high', false) =>
+      (false, false, 'high', false) =>
         'Ask the front desk about available workout areas.',
       _ => null,
     };
@@ -395,7 +401,10 @@ class _OccupancyPanel extends StatelessWidget {
           ),
         ),
         if (!compact && people != null)
-          const Text('People checked in', style: MonitorTokens.label),
+          Text(
+            readerUnconfirmed ? 'Recorded check-ins' : 'People checked in',
+            style: MonitorTokens.label,
+          ),
       ],
     );
     final badge = DecoratedBox(
@@ -423,7 +432,9 @@ class _OccupancyPanel extends StatelessWidget {
             child: Text(
               hint,
               style: MonitorTokens.label.copyWith(
-                color: stale ? MonitorTokens.warning : MonitorTokens.secondary,
+                color: stale || readerUnconfirmed
+                    ? MonitorTokens.warning
+                    : MonitorTokens.secondary,
               ),
             ),
           );
@@ -518,14 +529,20 @@ class _EnvironmentReadings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final age = snapshot?.ageAt(now);
-    final stale = retainedData || (snapshot?.hasStaleSample(now) ?? false);
-    final hasReading = snapshot?.celsius != null || snapshot?.humidity != null;
-    final sampleLabel = retainedData
-        ? 'Last reported sample'
-        : stale
+    final reading = snapshot;
+    final age = reading?.ageAt(now);
+    final stale = reading?.hasStaleSample(now) ?? false;
+    final hasReading = reading?.celsius != null || reading?.humidity != null;
+    final current =
+        !retainedData &&
+        !stale &&
+        age != null &&
+        reading?.sensorReporting == true;
+    final sampleLabel = current
+        ? 'Sample'
+        : stale && !retainedData
         ? 'Stale sample'
-        : 'Sample';
+        : 'Last reported sample';
     final sample = age != null
         ? '$sampleLabel · ${_ageLabel(age)}'
         : hasReading
@@ -535,7 +552,35 @@ class _EnvironmentReadings extends StatelessWidget {
         ? 'Last reported'
         : stale
         ? 'Stale'
+        : hasReading && !current
+        ? 'Unconfirmed'
         : null;
+    final assessed = <String>[];
+    var reached = false;
+    if (staff && current && reading != null) {
+      for (final (label, value, limit, unit) in [
+        ('Temperature', reading.celsius, reading.temperatureAdvisory, ' °C'),
+        ('Humidity', reading.humidity, reading.humidityAdvisory, '% RH'),
+      ]) {
+        if (value == null || limit == null) continue;
+        final exceeds = value >= limit;
+        reached = reached || exceeds;
+        assessed.add(
+          '$label ${exceeds ? 'at or above' : 'below'} the $limit$unit advisory.',
+        );
+      }
+    }
+    final guidance = !hasReading
+        ? null
+        : !current
+        ? staff
+              ? 'Current conditions unconfirmed. Check sensor reporting and verify a fresh sample.'
+              : 'Current conditions unconfirmed. Ask staff for current indoor conditions.'
+        : !staff
+        ? null
+        : assessed.isEmpty
+        ? 'Advisory settings unavailable.'
+        : '${assessed.join(' ')}${reached ? ' Check ventilation and verify the next reading.' : ''}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -581,16 +626,18 @@ class _EnvironmentReadings extends StatelessWidget {
           Text(
             sample,
             style: MonitorTokens.label.copyWith(
-              color: stale ? MonitorTokens.warning : MonitorTokens.secondary,
+              color: !current ? MonitorTokens.warning : MonitorTokens.secondary,
             ),
           ),
         ],
-        if (hasReading && stale)
+        if (guidance != null)
           Text(
-            staff
-                ? 'Verify a fresh sensor sample before acting on these readings.'
-                : 'Ask staff for current indoor conditions.',
-            style: MonitorTokens.label,
+            guidance,
+            style: MonitorTokens.label.copyWith(
+              color: !current || reached
+                  ? MonitorTokens.warning
+                  : MonitorTokens.secondary,
+            ),
           ),
       ],
     );
@@ -813,8 +860,7 @@ class _DeviceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final kind = device.nodeType ?? device.code.split('-').first;
-    final label = switch (kind.toUpperCase()) {
+    final label = switch (device.kind) {
       'RFID' => 'Membership Card Reader',
       'COMFORT' => 'Environment Sensor',
       _ => 'Gym device',

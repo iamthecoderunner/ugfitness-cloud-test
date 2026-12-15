@@ -146,6 +146,8 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   const page = await signedIn(t, "staff", {width: 390, height: 844});
   let interrupted = false;
   let oldSample = false;
+  let sensorStatus = "ONLINE";
+  let secondReaderStatus = "ONLINE";
   const responses = {
     "/api/comfort/latest": () => ({
       temperature_c: 26.7, temperature_f: 80.06, humidity: 61,
@@ -155,9 +157,9 @@ test("facility summaries stay visible and retained sensor values carry a stale l
     "/api/nodes": () => ({nodes: [
       {node_code: "RFID-01", node_type: "RFID", node_status: "ONLINE", location: "Entrance",
         last_seen_at: new Date(Date.now() - 20_000).toISOString()},
-      {node_code: "COMFORT-01", node_type: "COMFORT", node_status: "STALE", location: "Training floor",
-        last_seen_at: new Date(Date.now() - 120_000).toISOString()},
-      {node_code: "RFID-02", node_type: "RFID", node_status: "OFFLINE"},
+      {node_code: "COMFORT-01", node_type: "COMFORT", node_status: sensorStatus, location: "Training floor",
+        last_seen_at: new Date(Date.now() - (sensorStatus === "STALE" ? 120_000 : 20_000)).toISOString()},
+      {node_code: "RFID-02", node_type: "RFID", node_status: secondReaderStatus},
       {node_code: "RFID-03", node_type: "RFID", node_status: "DISABLED"},
     ]}),
     "/api/alerts": () => ({alerts: [{id: 101, severity: "CRITICAL", message: "Synthetic alert", created_at: new Date().toISOString()}]}),
@@ -168,12 +170,11 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   const refresh = page.getByRole("button", {name: "Refresh data"});
   const stale = page.locator(".conditions-card .reading-stale:visible");
   await refresh.click();
-  await waitText(page, "#deviceSummary", "1 of 3 online");
+  await waitText(page, "#deviceSummary", "3 of 3 online");
   await waitText(page, "#alertSummary", "1 open · 1 critical");
   await waitText(page, "#tempC", "26.7 °C");
   await waitText(page, "#humidity", "61.0 %");
   await waitText(page, "#environmentInsight", "Temperature is at or above the 26.7 °C advisory");
-  await waitText(page, "#deviceStatusNote", "Stale devices have delayed updates");
   assert.equal(await stale.count(), 0);
   const withinViewport = await page.locator(".feed-summary").evaluateAll(links => links.every(link => {
     const bounds = link.getBoundingClientRect();
@@ -188,14 +189,38 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   assert.match(await reader.locator("time").getAttribute("title"), / PHT$/);
   const sensor = page.getByRole("row", {name: /COMFORT-01/});
   assert.match(await sensor.innerText(), /Environment Sensor/);
+
+  sensorStatus = "STALE";
+  secondReaderStatus = "OFFLINE";
+  await refresh.click();
+  await waitText(page, "#deviceSummary", "1 of 3 online");
+  await waitText(page, "#consoleStatus", "Gym data up to date");
+  await waitText(page, "#occupancyContext", "May be incomplete");
+  await waitText(page, "#crowdInsight", "Card reader reporting is unconfirmed");
+  await waitText(page, "#environmentInsight", "Current conditions unconfirmed");
+  await waitText(page, "#deviceStatusNote", "Offline devices have stopped reporting");
+  assert.deepEqual(await stale.allTextContents(), ["Unconfirmed", "Unconfirmed"]);
   assert.match(await sensor.locator("time").innerText(), /\d+ min ago/);
+  assert.doesNotMatch(await page.locator("#environmentInsight").textContent(), /at or above/);
+  await page.setViewportSize({width: 320, height: 775});
+  assert.equal(await reader.locator(".device-location").isVisible(), true);
+  assert.equal(await reader.locator("td:nth-child(2)").isVisible(), false);
+  const badgesFit = await page.locator("#nodesBody .badge").evaluateAll(badges => badges.every(badge => {
+    const text = document.createRange();
+    text.selectNodeContents(badge);
+    const bounds = badge.getBoundingClientRect();
+    const fragments = text.getClientRects();
+    return fragments.length === 1 && fragments[0].right <= bounds.right;
+  }));
+  assert.equal(badgesFit, true);
+  await page.setViewportSize({width: 390, height: 844});
 
   interrupted = true;
   await refresh.click();
   await waitText(page, "#deviceSummary", "Unavailable");
   await waitText(page, "#alertSummary", "Unavailable");
   await waitText(page, "#readingAt", "Last reported sample");
-  await waitText(page, "#environmentInsight", "Confirm a fresh sensor sample");
+  await waitText(page, "#environmentInsight", "Current conditions unconfirmed");
   assert.doesNotMatch(await page.locator("#environmentInsight").textContent(), /at or above/);
   assert.deepEqual(await stale.allTextContents(), ["Last reported", "Last reported"]);
   await waitText(page, "#deviceStatusNote", "Showing last reported device status");
@@ -204,16 +229,34 @@ test("facility summaries stay visible and retained sensor values carry a stale l
   assert.equal(await page.locator("#humidity").textContent(), "61.0 %");
 
   interrupted = false;
+  sensorStatus = "ONLINE";
+  secondReaderStatus = "ONLINE";
   await refresh.click();
-  await waitText(page, "#deviceSummary", "1 of 3 online");
+  await waitText(page, "#deviceSummary", "3 of 3 online");
   await waitText(page, "#readingAt", "Sample ·");
   assert.equal(await stale.count(), 0);
-  await waitText(page, "#deviceStatusNote", "Offline devices have stopped reporting");
+  await waitText(page, "#occupancyContext", "People checked in");
   oldSample = true;
   await refresh.click();
   await waitText(page, "#readingAt", "Stale sample");
   await waitText(page, "#environmentInsight", "Confirm a fresh sensor sample");
   assert.equal(await stale.count(), 2);
+});
+
+test("keyboard users can reveal the skip link and move focus into the workspace", async t => {
+  const page = await signedIn(t, "staff", {width: 320, height: 775});
+  await page.reload();
+  await page.getByRole("heading", {name: "Gym Overview"}).waitFor();
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await page.keyboard.press("Tab");
+  const link = page.getByRole("link", {name: "Skip to workspace"});
+  assert.equal(await link.evaluate(element => document.activeElement === element), true);
+  const rect = await link.boundingBox();
+  assert.ok(rect && rect.y >= 0 && rect.x >= 0 && rect.x + rect.width <= 320 && rect.y + rect.height <= 775);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement?.id === "workArea");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.locator("#workArea").evaluate(element => element.contains(document.activeElement)), true);
 });
 
 test("history separates missing intervals and exposes exactly the observed averages", async t => {
@@ -232,7 +275,8 @@ test("history separates missing intervals and exposes exactly the observed avera
       : route.continue();
   });
   await page.getByLabel("Time range").selectOption("1");
-  await waitText(page, "#temperatureSummary", "Range 25.0–27.0 °C");
+  await waitText(page, "#temperatureSummary dd:nth-of-type(1)", "27.0 °C");
+  await waitText(page, "#temperatureSummary", "25.0–27.0 °C");
   await waitText(page, "#historyCoverage", "3 observed intervals");
   assert.match(await page.locator("#historyCoverage").textContent(), /\d+ without samples/);
   const path = await page.locator("#temperatureChart").evaluate(canvas => {
@@ -283,7 +327,7 @@ test("history preserves measurement precision and readable axes for dense, flat,
   await page.getByLabel("Time range").selectOption("1");
   await waitText(page, "#historyCoverage", "61 observed intervals");
   assert.equal((await page.locator("#historyCoverage").innerText()).includes("without samples"), false);
-  await waitText(page, "#temperatureSummary", "Range 26.6 °C");
+  await waitText(page, "#temperatureSummary", "26.6 °C");
   await page.getByText("View recorded intervals", {exact: true}).press("Enter");
   const latest = page.locator("#historyRows tr").first().locator("td");
   assert.match(await latest.nth(0).innerText(), /Apr\s+6.*1:30:00/i);
@@ -291,8 +335,8 @@ test("history preserves measurement precision and readable axes for dense, flat,
 
   readings = [sample(10, -20, 0), sample(0, 80, 100)];
   await page.getByRole("button", {name: "Refresh data"}).click();
-  await waitText(page, "#temperatureSummary", "Range -20.0–80.0 °C");
-  await waitText(page, "#humiditySummary", "Range 0.0–100.0 %");
+  await waitText(page, "#temperatureSummary", "-20.0–80.0 °C");
+  await waitText(page, "#humiditySummary", "0.0–100.0 %");
   const observed = await page.locator("#temperatureChart").evaluate(canvas => {
     const context = canvas.getContext("2d");
     const {arc} = context;
@@ -332,13 +376,17 @@ test("history uses observed samples and attendance keeps the partial day separat
     days: [0, 8, 7, 5, 2, 0, 11, 3].map((check_ins, index) => ({
       date: new Date(Date.UTC(2026, 2, 30 + index)).toISOString().slice(0, 10),
       check_ins,
+      member_check_ins: Math.ceil(check_ins / 2),
+      walkin_check_ins: Math.floor(check_ins / 2),
       complete: index !== 7,
     })),
   }}));
   await page.getByLabel("Time range").selectOption("1");
   await page.getByRole("button", {name: "Refresh data"}).click();
   await waitText(page, "#historyCoverage", "3 observed intervals of 61 · 58 without samples · 6 recorded samples");
-  await waitText(page, "#temperatureSummary", "Recorded sample mean 27.3 °C");
+  await waitText(page, "#historyCoverage", "4.9% observed interval coverage");
+  await waitText(page, "#temperatureSummary", "Recorded sample mean");
+  await waitText(page, "#temperatureSummary", "27.3 °C");
   await waitText(page, "#temperatureSummary", "Earlier half 25.5 °C (2 intervals) · Later half 31.0 °C (1 interval)");
   await waitText(page, "#temperatureReference", "Current advisory 29.5 °C");
   await waitText(page, "#humidityReference", "Current advisory 68.5 %");
@@ -353,9 +401,15 @@ test("history uses observed samples and attendance keeps the partial day separat
   }));
   assert.deepEqual(drawnReferences, [[[6, 4], []], [[6, 4], []]]);
   await waitText(page, "#attendanceSummary", "33 check-ins across 7 completed days · 4.7 per day");
-  const today = page.locator("#attendanceDays .attendance-partial");
-  assert.equal(await today.locator("strong").textContent(), "3");
+  await waitText(page, "#attendanceBreakdown", "18 member · 15 walk-in");
+  await waitText(page, "#attendancePeak", "Highest recorded completed day 11");
+  await waitText(page, ".attendance-zero", "Zero means no check-ins were recorded");
+  assert.equal(await page.locator("#attendanceDays .attendance-bar span").count(), 7);
+  assert.equal(await page.locator("#attendanceDays .attendance-bar span").last().evaluate(bar => bar.style.inlineSize), "100%");
+  const today = page.locator("#attendanceToday");
+  assert.equal(await today.locator("strong").textContent(), "3 check-ins");
   assert.match(await today.innerText(), /Today so far/);
+  assert.match(await today.innerText(), /2 member · 1 walk-in/);
 
   truncated = true;
   await page.getByRole("button", {name: "Refresh data"}).click();
@@ -367,10 +421,11 @@ test("history uses observed samples and attendance keeps the partial day separat
   await page.getByRole("button", {name: "Refresh data"}).click();
   await waitText(page, "#attendanceNote", "Showing records as of");
   await waitText(page, "#temperatureReference", "Advisory at last update 29.5 °C");
-  assert.equal(await today.locator("strong").textContent(), "3");
+  assert.equal(await today.locator("strong").textContent(), "3 check-ins");
   await page.getByRole("button", {name: "Sign out", exact: true}).click();
   await page.getByRole("heading", {name: "Staff sign in"}).waitFor();
   assert.equal(await page.locator("#attendanceDays li").count(), 0);
+  assert.equal(await today.textContent(), "");
 });
 
 test("staff forms register, edit, renew, filter and assign member and walk-in cards", async t => {
@@ -528,7 +583,15 @@ test("public floor renders aggregate data and generic feedback through a connect
     await board.close();
   });
   let reject = false;
-  await board.route("**/api/floor", route => reject ? route.abort("failed") : route.continue());
+  let reportingInterrupted = false;
+  await board.route("**/api/floor?context=1", async route => {
+    if (reject) return route.abort("failed");
+    if (!reportingInterrupted) return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    const snapshot = await response.json();
+    return route.fulfill({response, json: {...snapshot, reporting: {reader: false, sensor: false}}});
+  });
   await board.goto("/floor");
   await board.getByRole("heading", {name: "Gym Overview"}).waitFor();
   assert.equal(await board.getByRole("heading", {name: "Membership Card Reader"}).count(), 1);
@@ -542,6 +605,12 @@ test("public floor renders aggregate data and generic feedback through a connect
   assert.equal(await board.getByText("Synthetic Private Floor Member").count(), 0);
   assert.equal((await board.request.get("/api/dashboard/live")).status(), 401);
   assert.equal((await board.request.get("/api/dashboard/attendance")).status(), 401);
+  reportingInterrupted = true;
+  await waitText(board, "#occupancyNote", "Recorded count may be incomplete");
+  await waitText(board, "#floorGuidance", "Ask the front desk for current availability");
+  await waitText(board, "#reading", "Current conditions unconfirmed");
+  await waitText(board, "#connection", "Live updates");
+  assert.equal(await board.locator("#people").textContent(), String(occupancy));
   reject = true;
   await waitText(board, "#sync", "Last reported");
   await waitText(board, "#connection", "Connection interrupted");
@@ -550,6 +619,7 @@ test("public floor renders aggregate data and generic feedback through a connect
   await waitText(board, "#floorGuidance", "Ask the front desk for current information");
   assert.equal(await board.locator("#people").textContent(), String(occupancy));
   const restored = performance.now();
+  reportingInterrupted = false;
   reject = false;
   await waitText(board, "#sync", "Updated");
   await waitText(board, "#occupancyNote", "People inside");

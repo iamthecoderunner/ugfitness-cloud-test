@@ -32,6 +32,8 @@ a:hover { color: var(--ug-accent); }
   z-index: 5;
   top: 12px;
   left: 12px;
+  max-inline-size: calc(100% - 24px);
+  overflow-wrap: anywhere;
   transform: translateY(-150%);
   padding: var(--ug-space-3) var(--ug-space-4);
   background: var(--ug-accent);
@@ -39,6 +41,7 @@ a:hover { color: var(--ug-accent); }
   font-weight: 750;
 }
 .skip-link:focus { transform: none; color: var(--ug-on-accent); }
+#workArea { scroll-margin-block-start: var(--control-top); }
 
 .site-header { position: sticky; top: 0; z-index: 3; background: var(--ug-canvas); border-bottom: 1px solid var(--ug-border); }
 .header-inner {
@@ -264,8 +267,10 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:focus-within td { background: var(--ug-raised); }
 .device-card { padding-block: var(--ug-space-4); }
 .device-code { display: block; font-variant-numeric: tabular-nums; }
+.device-location { display: none; }
 #deviceStatusNote:not(:empty) { color: var(--ug-warning); margin-bottom: var(--ug-space-2); }
 #occupantsBody td:nth-child(2), #activityBody .badge { white-space: nowrap; }
+#nodesBody .badge { white-space: nowrap; margin-inline-end: 0; }
 td button { white-space: nowrap; font-size: .81rem; }
 td .actions { gap: 4px; }
 td .badge { margin-right: 4px; }
@@ -316,6 +321,10 @@ canvas { display: block; width: 100%; height: 188px; }
   .monitor-table th, .monitor-table td { padding-inline: 5px; }
   .monitor-table td button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
   #members table { min-width: 36rem; }
+}
+@media (max-width: 480px) {
+  .device-card th:nth-child(2), #nodesBody td:nth-child(2) { display: none; }
+  .device-location { display: block; }
 }
 @media (max-width: 390px) {
   .card { padding-inline: 12px; }
