@@ -76,10 +76,10 @@ Staff reads accept a current signed session or bearer token. Browser mutations w
 | GET `/floor` | Public | Entrance display page. |
 | GET `/api/health` | Public | Liveness and deployed revision when a valid marker exists. |
 | GET `/api/ready` | Public | Basic database and application-table readiness, with 503 when unavailable. |
-| POST `/api/auth/login` | Public, valid account required | Username/password sign-in, session cookie, CSRF value, bearer token and account fields. Invalid credentials return 401. |
+| POST `/api/auth/login` | Public, valid account required | Username/password sign-in, session cookie, CSRF value, bearer token and account fields. Invalid credentials return 401. Repeated failures can return 429 with `Retry-After`. |
 | POST `/api/auth/logout` | Session CSRF applies | Clears the browser session cookie. |
 | GET `/api/auth/me` | Staff | Current live account and session CSRF value for browser sessions. |
-| POST `/api/node-heartbeat` | Device | Enabled node code and optional firmware version, updates last-seen. |
+| POST `/api/node-heartbeat` | Device | Enabled node code, its provisioned `X-Device-Key` and optional firmware version. Updates last-seen. Ingestion also requires the matching key and registered node type. |
 | POST `/api/rfid-scan` | Device | Enabled RFID node and UID. Returns outcome, and visit/member or walk-in information on the applicable authorized device response. |
 | POST `/api/comfort-reading` | Device | Enabled comfort node, Celsius and relative humidity. Commits sample and last-seen, returns 201. |
 | GET `/api/dashboard/live` | Staff | One snapshot of occupancy, thresholds, open-visit table and 20 recent RFID outcomes. |

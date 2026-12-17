@@ -21,6 +21,29 @@ http.Response jsonResponse(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status);
 
 void main() {
+  test('staff sign-in treats HTTP 429 as a temporary sign-in limit', () async {
+    final api = MonitorApi(
+      base,
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/auth/login');
+        return http.Response('', 429, headers: {'Retry-After': '300'});
+      }),
+    );
+    addTearDown(api.dispose);
+    await expectLater(
+      api.signIn('staff', 'synthetic password'),
+      throwsA(
+        isA<MonitorFailure>()
+            .having((error) => error.sessionEnded, 'session ended', false)
+            .having(
+              (error) => error.message,
+              'sign-in feedback',
+              contains('Wait a few minutes'),
+            ),
+      ),
+    );
+  });
+
   test(
     'public refresh only requests the privacy-limited remote view',
     () async {

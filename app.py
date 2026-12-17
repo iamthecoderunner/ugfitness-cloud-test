@@ -35,6 +35,9 @@ app.config.update(
 serializer = URLSafeTimedSerializer(app.secret_key, salt="ugfitness-auth")
 DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
 PHILIPPINE_TZ = ZoneInfo("Asia/Manila")
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_FAILURE_WINDOW = timedelta(minutes=5)
+LOGIN_LOCK_NAMESPACE = int.from_bytes(b"UGLG", "big")
 
 
 # ============================================================
@@ -416,9 +419,30 @@ def readiness():
             with conn.cursor() as cur:
                 crowd_status(cur, get_occupancy(cur))
                 cur.execute("SELECT id FROM users LIMIT 0;")
+                cur.execute("SELECT username_key, failure_count, expires_at FROM login_failures LIMIT 0;")
     except (psycopg.Error, KeyError, ValueError):
         return jsonify({"status": "error", "message": "Database is not ready"}), 503
     return jsonify({"status": "ok"})
+
+
+def record_login_failure(cur, username_key, failure_count, expires_at, now):
+    cur.execute("""
+        INSERT INTO login_failures (username_key, failure_count, expires_at)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (username_key) DO UPDATE
+        SET failure_count=EXCLUDED.failure_count, expires_at=EXCLUDED.expires_at;
+    """, (username_key, failure_count + 1, expires_at))
+    # Clean up expired buckets in bounded batches without blocking other login transactions.
+    cur.execute("""
+        DELETE FROM login_failures WHERE username_key IN (
+            SELECT username_key
+            FROM login_failures
+            WHERE expires_at <= %s
+            ORDER BY expires_at
+            LIMIT 64
+            FOR UPDATE SKIP LOCKED
+        );
+    """, (now,))
 
 
 @app.post("/api/auth/login")
@@ -429,11 +453,32 @@ def login():
     if not isinstance(username, str) or not isinstance(password, str):
         return jsonify({"status": "error", "message": "Username and password are required"}), 400
     username = text_field(username, "Username", 80, required=True)
-    if not 1 <= len(password) <= 1024:
+    if not 1 <= len(password) <= 1024 or any("\ud800" <= character <= "\udfff" for character in password):
         return jsonify({"status": "error", "message": "Invalid username or password format"}), 400
 
+    username_key = hmac.digest(app.secret_key.encode(), f"ugfitness-login-limit:{username}".encode(), "sha256")
     with get_connection() as conn:
         with conn.cursor() as cur:
+            # A two-integer transaction lock also serializes the first attempt, before a row exists.
+            lock_key = int.from_bytes(username_key[:4], "big", signed=True)
+            cur.execute("SELECT pg_advisory_xact_lock(%s, %s);", (LOGIN_LOCK_NAMESPACE, lock_key))
+            cur.execute("""
+                SELECT failure_count, expires_at FROM login_failures WHERE username_key=%s FOR UPDATE;
+            """, (username_key,))
+            bucket = cur.fetchone()
+            cur.execute("SELECT clock_timestamp();")
+            now = cur.fetchone()[0]
+            failure_count, expires_at = (
+                bucket if bucket and bucket[1] > now else (0, now + LOGIN_FAILURE_WINDOW)
+            )
+            if failure_count >= LOGIN_FAILURE_LIMIT:
+                retry_after = math.ceil((expires_at - now).total_seconds())
+                return (
+                    jsonify(status="error", message="Too many sign-in attempts. Wait a few minutes and try again."),
+                    429,
+                    {"Retry-After": str(retry_after)},
+                )
+
             cur.execute(
                 """
                 SELECT id, username, password_hash, full_name, role, active
@@ -443,10 +488,12 @@ def login():
                 (username,),
             )
             row = cur.fetchone()
-
-    password_valid = check_password_hash(row[2] if row else DUMMY_PASSWORD_HASH, password)
-    if not row or not row[5] or not password_valid:
-        return jsonify({"status": "error", "message": "Invalid username or password"}), 401
+            password_valid = check_password_hash(row[2] if row else DUMMY_PASSWORD_HASH, password)
+            if not row or not row[5] or not password_valid:
+                record_login_failure(cur, username_key, failure_count, expires_at, now)
+                return jsonify(status="error", message="Invalid username or password"), 401
+            if bucket:
+                cur.execute("DELETE FROM login_failures WHERE username_key=%s;", (username_key,))
 
     user = {"id": row[0], "username": row[1], "full_name": row[3], "role": row[4]}
     credentials = {"user_id": user["id"], "auth_revision": auth_revision(user["id"], row[2])}

@@ -286,6 +286,11 @@ final class MonitorApi {
                 sessionEnded: true,
               );
       }
+      if (form != null && response.statusCode == 429) {
+        throw const MonitorFailure(
+          'Too many sign-in attempts. Wait a few minutes and try again.',
+        );
+      }
       if (response.statusCode != 200) {
         throw const MonitorFailure(
           'Facility service is temporarily unavailable.',

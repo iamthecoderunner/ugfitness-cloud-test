@@ -4,6 +4,8 @@
 
 - `security/production-hardening` starts at `d54b090668608639a270d3828bd5aeab6b768442`. The application requires PostgreSQL server certificate and hostname verification. Five focused checks passed against PostgreSQL 17 and a local test CA. [Trust configuration](docs/patch06-security-hardening.md)
 - Device keys are bound to the submitted node and its registered operations. Legacy access requires a named transition list. The 28 device, monitoring and RFID regressions passed on the isolated database. [Credential transition and rollback](docs/patch06-security-hardening.md#device-credentials-and-transition)
+- PostgreSQL migration 002 adds expiring failed sign-in counters for all application workers. Staff receive consistent temporary-limit feedback on web and Android. Isolated tests verified two independent worker processes, expiry, session continuity and transactional migration. [Release and recovery gates](docs/patch06-security-hardening.md#owner-release-and-recovery-gates)
+- The integrated regression run passed 76 Python tests, 12 Chromium scenarios and 14 Flutter tests with clean analysis. The reference production rollback ZIP retains SHA-256 `885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e`.
 
 ## Patch 05C acceptance review
 

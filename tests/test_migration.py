@@ -6,9 +6,28 @@ from tests.postgres_fixture import PostgreSQLTest
 
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "001_operational_indexes.sql"
+LOGIN_MIGRATION = MIGRATION.with_name("002_login_failures.sql")
 
 
 class MigrationTests(PostgreSQLTest):
+    def test_login_migration_preserves_accounts_and_is_required_for_readiness(self):
+        self.user("legacy-staff", "STAFF")
+        with self.connect() as conn:
+            original = conn.execute("SELECT * FROM users;").fetchall()
+            conn.execute("DROP TABLE login_failures;")
+        self.assertEqual(self.request("GET", "/api/ready").status_code, 503)
+        with self.assertRaises(psycopg.errors.DivisionByZero), self.connect() as conn:
+            conn.execute(LOGIN_MIGRATION.read_text())
+            conn.execute("SELECT 1/0;")
+        with self.connect() as conn:
+            self.assertIsNone(conn.execute("SELECT to_regclass('login_failures');").fetchone()[0])
+            conn.execute(LOGIN_MIGRATION.read_text())
+            conn.execute(LOGIN_MIGRATION.read_text())
+            self.assertEqual(conn.execute("SELECT * FROM users;").fetchall(), original)
+            self.assertIsNotNone(conn.execute("SELECT to_regclass('ix_login_failures_expiry');").fetchone()[0])
+        self.assertEqual(self.request("GET", "/api/ready").status_code, 200)
+        self.assertEqual(self.login("legacy-staff").status_code, 200)
+
     def test_additive_indexes_keep_existing_cards_and_visits(self):
         with self.connect() as conn:
             conn.execute("DROP INDEX uq_active_permanent_member_card, uq_assigned_temp_walkin_card")

@@ -84,6 +84,26 @@ async function device(page, apiPath, data) {
   return page.request.post(apiPath, {headers: {"X-Device-Key": deviceKeys[data.node_code]}, data});
 }
 
+test("staff sign-in displays the temporary limit and still accepts other credentials", async t => {
+  const context = await browser.newContext({baseURL});
+  t.after(() => context.close());
+  const page = await context.newPage();
+  const username = "synthetic-throttled-browser-account";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const response = await page.request.post("/api/auth/login", {data: {username, password}});
+    assert.equal(response.status(), 401);
+  }
+  await page.goto("/");
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password", {exact: true}).fill(password);
+  await page.getByRole("button", {name: "Sign in", exact: true}).click();
+  await waitText(page, "#loginError", "Too many sign-in attempts");
+  await page.getByLabel("Username").fill("staff");
+  await page.getByLabel("Password", {exact: true}).fill(password);
+  await page.getByRole("button", {name: "Sign in", exact: true}).click();
+  await page.getByRole("heading", {name: "Gym Overview"}).waitFor();
+});
+
 test("automatic polling preserves keyboard focus on a visit action", async t => {
   const page = await signedIn(t);
   const session = await (await page.request.get("/api/auth/me")).json();

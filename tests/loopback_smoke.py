@@ -11,7 +11,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from package_release import ROOT, deployment_files, package_release
-from tests.postgres_fixture import SYNTHETIC_DEVICE_KEYS
+from tests.postgres_fixture import SYNTHETIC_DEVICE_KEYS, SYNTHETIC_DEVICE_SETTINGS
 from tests.web_fixture import web_server
 
 
@@ -52,7 +52,12 @@ def main():
             "PYTHON_DOTENV_DISABLED": "1",
         }, clear=True), patch.dict(sys.modules, {spec.name: application}):
             spec.loader.exec_module(application)
-        with web_server((str(cert), str(key)), application=application) as server:
+        smoke_key = SYNTHETIC_DEVICE_KEYS["RFID-01"]
+        # Earlier committed packages still authenticate with a single shared key.
+        device_settings = (
+            SYNTHETIC_DEVICE_SETTINGS if hasattr(application, "require_device") else {"DEVICE_API_KEY": smoke_key}
+        )
+        with web_server((str(cert), str(key)), application=application, device_settings=device_settings) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -62,7 +67,7 @@ def main():
                     "SMOKE_USERNAME": "staff",
                     "SMOKE_PASSWORD": "Synthetic Browser Password 27",
                     "SMOKE_REVISION": revision,
-                    "DEVICE_API_KEY": SYNTHETIC_DEVICE_KEYS["RFID-01"],
+                    "DEVICE_API_KEY": smoke_key,
                     "SMOKE_NODE_CODE": "RFID-01",
                 }, timeout=90)
             finally:
