@@ -1,11 +1,17 @@
 # UG Fitness development checkpoint
 
+## Patch 06A release-control review
+
+- `security/production-hardening` continues from `359d5f17a2cd9f59b02502a3162fb51359715efa`. The guarded helper verifies migration 002 and effective application-role privileges in a read-only transaction before dispatch. Migration and deployment require separate owner approval. [Windows owner execution guide](docs/windows-owner-execution.md)
+- The 44 focused release, migration and authentication tests passed using isolated PostgreSQL 17.12. PowerShell parsed 14 command blocks, and the owner migration block passed an isolated transaction rehearsal. App Service trust remains an owner acceptance check.
+- The current production revision `3343ac275e4261a7c14548ea0715973ae3d5355d` has two separately identified archives. The owner-recovered original from run `48972522411` has SHA-256 `9ee81bfe6b816fdf582e6730a9cde633e313fd97613ff04dfb3fd8424c558610`. The isolated rehearsal has SHA-256 `885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e`. [Rollback evidence](docs/release-rehearsal.md)
+
 ## Patch 06 production security hardening
 
 - `security/production-hardening` starts at `d54b090668608639a270d3828bd5aeab6b768442`. The application requires PostgreSQL server certificate and hostname verification. Five focused checks passed against PostgreSQL 17 and a local test CA. [Trust configuration](docs/patch06-security-hardening.md)
 - Device keys are bound to the submitted node and its registered operations. Legacy access requires a named transition list. The 28 device, monitoring and RFID regressions passed on the isolated database. [Credential transition and rollback](docs/patch06-security-hardening.md#device-credentials-and-transition)
 - PostgreSQL migration 002 adds expiring failed sign-in counters for all application workers. Staff receive consistent temporary-limit feedback on web and Android. Isolated tests verified two independent worker processes, expiry, session continuity and transactional migration. [Release and recovery gates](docs/patch06-security-hardening.md#owner-release-and-recovery-gates)
-- The integrated regression run passed 76 Python tests, 12 Chromium scenarios and 14 Flutter tests with clean analysis. The reference production rollback ZIP retains SHA-256 `885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e`.
+- The integrated regression run passed 76 Python tests, 12 Chromium scenarios and 14 Flutter tests with clean analysis. The isolated rollback rehearsal ZIP retains SHA-256 `885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e`.
 
 ## Patch 05C acceptance review
 
@@ -38,7 +44,7 @@
 - The owner reports private secure provisioning and uploads on both ESP32 nodes. RFID-01 returned HTTP 200 for two reported heartbeats and COMFORT-01 reported an accepted sample of 26.61 °C and 46.98% RH. Physical reliability, sensor accuracy, authorization and academic evaluation require separate acceptance evidence.
 - The runtime checkpoint `7b9c7d33a8b33f989038d95abd3e6173c6c23df1` passed 56 Python tests, eight Chromium scenarios, 26 isolated HTTPS checks, and 11 Flutter tests with clean analysis. It updates the integrated branch and rollback checks, retains two-decimal history table values, and adds targeted coverage. The integrated review's 21 browser renders and 432-request isolated benchmark are recorded in the handoff. [Regression results](docs/release-candidate.md) · [Security audit](docs/security-review.md) · [Benchmark report](docs/performance-benchmarks.md)
 - The integrated checkpoint produced `ug-monitor-patch05-arm64-debug.apk`, package `ph.ugfitness.monitor` version 1.0.0 (2001), minimum API 24, target API 36. Android Debug v2, manifest, archive and credential-marker checks passed. SHA-256 `3c3d1cf90de620c51e56b2762e35338245ad5bb328822121ed199e415f87b3da`. [Android build and owner signing procedure](flutter_monitor/README.md)
-- The prior deploy run `48972522411` packaged `3343ac2` from the matching `main` tree. The retained prior ZIP and an independent reconstruction matched SHA-256 `885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e`. Use the integration draft for the exact candidate and the owner checklist for remaining gates. [Release rehearsal and rollback](docs/release-rehearsal.md) · [Owner checklist](docs/owner-acceptance.md)
+- The prior deploy run `48972522411` packaged `3343ac2` from the matching `main` tree. The retained local rehearsal ZIP and its independent reconstruction matched SHA-256 `885bb52b5195efbfe999bf976ccca7970dfa085adb72ffc5dae48cbec315b70e`. Use the integration draft for the exact candidate and the owner checklist for remaining gates. [Release rehearsal and rollback](docs/release-rehearsal.md) · [Owner checklist](docs/owner-acceptance.md)
 
 ## Patch 04 product identity review
 

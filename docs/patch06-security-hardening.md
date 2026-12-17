@@ -39,36 +39,12 @@ A known username can still be temporarily throttled by someone else. Rotating ac
 
 ## Owner release and recovery gates
 
-Complete independent review first. For any later production execution, use the reviewed full SHA from the delta report, the exact ZIP checksum and the verified rollback source `3343ac275e4261a7c14548ea0715973ae3d5355d`. The existing Windows guide covers the private native tool setup, read-only administrator identification, database checks, approval gates and manual workflow. Use these Patch 06 additions before its deploy step. The existing helper checks migration 001 and does not apply or verify migration 002. [Windows owner execution guide](windows-owner-execution.md)
+Complete independent review first. For later production execution, use the reviewed full SHA, its ZIP checksum, and the verified original rollback artifact for `3343ac275e4261a7c14548ea0715973ae3d5355d`. The Windows runbook covers the native tools, private database login, read-only administrator identification, migration and deployment approvals, and the manual workflow. [Windows owner execution guide](windows-owner-execution.md) · [Rollback artifact reconciliation](release-rehearsal.md)
 
-1. Confirm the rollback ZIP, restore window and intended database, role and schema. With the approved PostgreSQL client credentials, use `PGSSLMODE=verify-full`, the certificate DNS hostname and an approved root source. Read only during preflight. Confirm PostgreSQL 14 or later and an authenticated TLS connection. Check the verified settings from the intended App Service runtime before approval.
-
-   ```sql
-   SELECT current_database(), current_schema(),
-          current_setting('server_version_num')::integer,
-          current_setting('require_secure_transport', true);
-   SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid();
-   SELECT to_regclass('public.login_failures'), to_regclass('public.ix_login_failures_expiry');
-   ```
-
-2. Stop if the target, backups, roles, TLS evidence or catalog differs from the approved state. If either new object already exists, reconcile against the approved prior migration record and exact DDL before continuing. Apply the checked-in migration only after explicit database-write approval. Use the verified connection, an authorized DDL role and the selected schema. The following block uses the existing password file prepared in the Windows guide and bounds lock and statement time.
-
-   ```powershell
-   $env:PGSSLMODE = 'verify-full'
-   $env:PGOPTIONS = '-c search_path=public -c lock_timeout=5s -c statement_timeout=30s'
-   psql -X -w -v ON_ERROR_STOP=1 --single-transaction -f .\migrations\002_login_failures.sql
-   if ($LASTEXITCODE -ne 0) { throw 'Migration failed. Stop and verify both catalog objects.' }
-   ```
-
-3. Verify the table and index against the DDL. Confirm the application's effective role has `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `public.login_failures`. If the approved migration role created the table for a separate application role, grant only those table privileges through the authorized database change. Check them using the application role in a read-only connection.
-
-   ```sql
-   SELECT privilege, has_table_privilege(current_user, 'public.login_failures', privilege)
-   FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS required(privilege);
-   ```
-
-4. Stage the verified TLS and device settings. Under separate deployment approval, use the guarded manual deployment for the exact reviewed revision. After readiness and the revision marker pass, run the existing staff and public smoke checks. Verify per-node authorization on an independently controlled staging setup. Check production device readiness through approved physical observations and advancing last-seen values. Keep the production smoke heartbeat skipped unless separately authorized.
-5. Stop on a failed check or an interrupted or uncertain dispatch. Inspect the database objects and the workflow run before trying again. If rollback is approved, use the verified previous ZIP and its guarded workflow procedure, verify readiness and the served revision and reconcile device credentials with the procedure above. Migration 002 adds only its own table and index, so the previous app can run with both retained. If removal is separately approved, revert all candidate workers first, then drop only `public.login_failures` in a controlled transaction. An application rollback alone requires no restore of membership or visit data.
+1. Confirm the original rollback ZIP, restore window and intended database and schema. Verify Windows operator connections with the operator's approved CA PEM. Run the separate read-only App Service TLS probe using its own trust source and record the effective database role.
+2. Inspect migration 002 through the read-only release gate. Resolve conflicts before authorizing any database change. Application of migration 002 and any required grants use the separate approval and transactional block in the Windows runbook.
+3. Stage the approved TLS and device configuration. Use the guarded release helper for dispatch after separate deployment approval. It verifies migration 002 and all four table privileges for the supplied runtime role during preflight and immediately before dispatch. Verify the served revision, readiness, staff and public smoke, and advancing device last-seen values. Run device write tests in staging or during separately approved physical acceptance.
+4. Stop on a failed check or uncertain dispatch. Reconcile the catalog and workflow run before retrying. For approved rollback, use the verified original artifact or eligible rerun and reconcile both device credentials with the procedure above. Keep migration 002's table and index in place for the prior app. If removal is separately approved, revert all candidate workers first, then drop only `public.login_failures` in a controlled transaction.
 
 ## Independent acceptance
 

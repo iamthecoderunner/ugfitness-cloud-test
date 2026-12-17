@@ -112,6 +112,73 @@ def table_indexes(conn, schema):
     }
 
 
+def check_login_migration(conn, schema, app_role):
+    table = conn.execute("""
+        SELECT c.oid, n.oid, c.relkind='r' AND c.relpersistence='p' AND NOT c.relrowsecurity
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=%s AND c.relname='login_failures';
+    """, (schema,)).fetchone()
+    if not table:
+        raise ReleaseError("Migration 002 is required. The login_failures table is missing.")
+    table_oid, schema_oid, usable_table = table
+    if not usable_table:
+        raise ReleaseError("The login_failures relation differs from the approved migration 002 table.")
+
+    columns = conn.execute("""
+        SELECT attname, format_type(atttypid, atttypmod), attnotnull,
+               atthasdef OR attidentity<>'' OR attgenerated<>''
+        FROM pg_attribute
+        WHERE attrelid=%s AND attnum>0 AND NOT attisdropped
+        ORDER BY attnum;
+    """, (table_oid,)).fetchall()
+    if columns != [
+        ("username_key", "bytea", True, False),
+        ("failure_count", "smallint", True, False),
+        ("expires_at", "timestamp with time zone", True, False),
+    ]:
+        raise ReleaseError("The login_failures columns differ from approved migration 002.")
+
+    constraints = conn.execute("""
+        SELECT pg_get_constraintdef(c.oid, true),
+               c.convalidated AND NOT c.condeferrable
+                   AND COALESCE((to_jsonb(c)->>'conenforced')::boolean, true),
+               idx.relname
+        FROM pg_constraint c LEFT JOIN pg_class idx ON idx.oid=c.conindid
+        WHERE c.conrelid=%s AND c.contype<>'n';
+    """, (table_oid,)).fetchall()
+    expected = {
+        "PRIMARY KEY (username_key)",
+        "CHECK (octet_length(username_key) = 32)",
+        "CHECK (failure_count > 0)",
+    }
+    validated = {definition for definition, valid, _ in constraints if valid}
+    if len(constraints) != len(expected) or validated != expected:
+        raise ReleaseError("The login_failures constraints differ from approved migration 002.")
+
+    indexes = table_indexes(conn, schema)
+    primary_index = next(name for definition, _, name in constraints if definition == "PRIMARY KEY (username_key)")
+    if indexes.get(primary_index) != Index("login_failures", ("username_key",)):
+        raise ReleaseError("Migration 002 requires a usable login_failures primary key index.")
+    if indexes.get("ix_login_failures_expiry") != Index("login_failures", ("expires_at",), unique=False):
+        raise ReleaseError("Migration 002 requires a valid ix_login_failures_expiry index on expires_at.")
+
+    privileges = conn.execute("""
+        SELECT has_schema_privilege(r.oid, %s::oid, 'USAGE'), ARRAY(
+            SELECT privilege
+            FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS required(privilege)
+            WHERE NOT has_table_privilege(r.oid, %s::oid, privilege)
+        )
+        FROM pg_roles r WHERE r.rolname::text=%s;
+    """, (schema_oid, table_oid, app_role)).fetchone()
+    if not privileges:
+        raise ReleaseError("The specified App Service database role does not exist on this server.")
+    schema_usage, missing = privileges
+    if not schema_usage:
+        raise ReleaseError("The App Service database role requires USAGE on the application schema.")
+    if missing:
+        raise ReleaseError(f"The App Service database role lacks {', '.join(missing)} on login_failures.")
+
+
 def check_database(conn, database, schema="public", *, require_migration=False):
     current_db, current_schema, version = conn.execute("""
         SELECT current_database(), current_schema(), current_setting('server_version_num')::integer;
