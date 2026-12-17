@@ -16,6 +16,16 @@ with patch.dict(os.environ, {
     from init_schema import initialize_schema
 
 
+SYNTHETIC_DEVICE_KEYS = {
+    "RFID-01": "synthetic-rfid-01-fixture-key-unused-outside-tests",
+    "RFID-TEST": "synthetic-rfid-test-fixture-key-unused-outside-tests",
+    "COMFORT-01": "synthetic-comfort-01-fixture-key-test-only",
+}
+SYNTHETIC_DEVICE_SETTINGS = {
+    f"DEVICE_API_KEY_{node.replace('-', '_')}": key for node, key in SYNTHETIC_DEVICE_KEYS.items()
+}
+
+
 @contextmanager
 def isolated_database():
     dsn = os.environ.get("UG_TEST_DATABASE_URL")
@@ -88,8 +98,9 @@ class PostgreSQLTest(unittest.TestCase):
         return response
 
     def device_request(self, path, data):
-        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}):
-            return self.request("POST", path, json=data, headers={"X-Device-Key": "synthetic-node-key"})
+        key = SYNTHETIC_DEVICE_KEYS.get(data.get("node_code"), SYNTHETIC_DEVICE_KEYS["RFID-01"])
+        with patch.dict(os.environ, SYNTHETIC_DEVICE_SETTINGS):
+            return self.request("POST", path, json=data, headers={"X-Device-Key": key})
 
     def scan(self, uid, node_code="RFID-01"):
         return self.device_request("/api/rfid-scan", {"uid": uid, "node_code": node_code})

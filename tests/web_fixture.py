@@ -8,11 +8,11 @@ from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
-from tests.postgres_fixture import backend, isolated_database
+from tests.postgres_fixture import SYNTHETIC_DEVICE_SETTINGS, backend, isolated_database
 
 
 @contextmanager
-def web_server(tls=None, *, application=backend):
+def web_server(tls=None, *, application=backend, device_settings=SYNTHETIC_DEVICE_SETTINGS):
     with isolated_database() as connect:
         with connect() as conn:
             password_hash = application.generate_password_hash("Synthetic Browser Password 27")
@@ -23,7 +23,7 @@ def web_server(tls=None, *, application=backend):
                     (username, password_hash, "Synthetic " + username.title(), role),
                 )
         with patch.object(application, "get_connection", connect), patch.dict(
-            os.environ, {"DEVICE_API_KEY": "synthetic-browser-device-key"}
+            os.environ, device_settings
         ):
             server = make_server("127.0.0.1", 0, application.app, threaded=True, ssl_context=tls)
             try:

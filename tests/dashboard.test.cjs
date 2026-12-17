@@ -8,7 +8,10 @@ const { chromium } = require("playwright");
 
 let server, browser, baseURL;
 const password = "Synthetic Browser Password 27";
-const deviceHeaders = {"X-Device-Key": "synthetic-browser-device-key"};
+const deviceKeys = {
+  "RFID-01": "synthetic-rfid-01-fixture-key-unused-outside-tests",
+  "COMFORT-01": "synthetic-comfort-01-fixture-key-test-only",
+};
 
 before(async () => {
   server = spawn(process.env.UG_TEST_PYTHON || ".venv/bin/python", ["-u", "-m", "tests.web_fixture"],
@@ -78,7 +81,7 @@ async function evidence(page, filename) {
 }
 
 async function device(page, apiPath, data) {
-  return page.request.post(apiPath, {headers: deviceHeaders, data});
+  return page.request.post(apiPath, {headers: {"X-Device-Key": deviceKeys[data.node_code]}, data});
 }
 
 test("automatic polling preserves keyboard focus on a visit action", async t => {

@@ -3,6 +3,7 @@
 ## Patch 06 production security hardening
 
 - `security/production-hardening` starts at `d54b090668608639a270d3828bd5aeab6b768442`. The application requires PostgreSQL server certificate and hostname verification. Five focused checks passed against PostgreSQL 17 and a local test CA. [Trust configuration](docs/patch06-security-hardening.md)
+- Device keys are bound to the submitted node and its registered operations. Legacy access requires a named transition list. The 28 device, monitoring and RFID regressions passed on the isolated database. [Credential transition and rollback](docs/patch06-security-hardening.md#device-credentials-and-transition)
 
 ## Patch 05C acceptance review
 

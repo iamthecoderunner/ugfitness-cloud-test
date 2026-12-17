@@ -182,10 +182,46 @@ def rfid_uid(value):
     return uid
 
 
-def device_authorized():
-    expected = os.environ.get("DEVICE_API_KEY")
-    supplied = request.headers.get("X-Device-Key")
-    return bool(expected and supplied and secrets.compare_digest(expected.encode(), supplied.encode()))
+def device_identities(supplied):
+    if not supplied or not supplied.isascii():
+        return set()
+
+    prefix = "DEVICE_API_KEY_"
+    keys = {}
+    for setting, key in os.environ.items():
+        if setting.startswith(prefix):
+            suffix = setting.removeprefix(prefix)
+            if re.fullmatch(r"[A-Z0-9]+(?:_[A-Z0-9]+)*", suffix):
+                keys[suffix.replace("_", "-")] = key
+
+    matches = {node for node, key in keys.items() if key.isascii() and hmac.compare_digest(supplied, key)}
+    legacy = os.environ.get("DEVICE_API_KEY", "")
+    legacy_matches = legacy.isascii() and hmac.compare_digest(supplied, legacy)
+    if matches:
+        if len(matches) == 1 and not legacy_matches and re.fullmatch(r"[!-~]{32,256}", supplied):
+            return matches
+        return set()
+    if not legacy_matches:
+        return set()
+
+    allowed = {node.strip() for node in os.environ.get("DEVICE_LEGACY_NODES", "").split(",") if node.strip()}
+    if any(not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", node) for node in allowed):
+        return set()
+    # A provisioned setting takes precedence, even when deliberately left empty to revoke access.
+    return allowed - keys.keys()
+
+
+def require_device(fn):
+    @wraps(fn)
+    def wrapped():
+        identities = device_identities(request.headers.get("X-Device-Key"))
+        if identities:
+            data = json_body()
+            node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+            if node_code in identities:
+                return fn(data, node_code)
+        return jsonify(status="error", message="Unauthorized device"), 401
+    return wrapped
 
 
 def philippines_today():
@@ -441,12 +477,8 @@ def me():
 # ============================================================
 
 @app.post("/api/node-heartbeat")
-def node_heartbeat():
-    if not device_authorized():
-        return jsonify({"status": "error", "message": "Unauthorized device"}), 401
-
-    data = json_body()
-    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+@require_device
+def node_heartbeat(data, node_code):
     firmware_version = text_field(data.get("firmware_version"), "Firmware version", 50)
 
     with get_connection() as conn:
@@ -476,12 +508,8 @@ def node_heartbeat():
 
 
 @app.post("/api/comfort-reading")
-def comfort_reading():
-    if not device_authorized():
-        return jsonify({"status": "error", "message": "Unauthorized device"}), 401
-
-    data = json_body()
-    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+@require_device
+def comfort_reading(data, node_code):
     if isinstance(data.get("temperature_c"), bool) or isinstance(data.get("humidity"), bool):
         raise BadRequest("Temperature and humidity must be numeric.")
     try:
@@ -559,14 +587,10 @@ def log_scan(cur, node_id, uid, result_code, message):
 
 
 @app.post("/api/rfid-scan")
-def rfid_scan():
-    if not device_authorized():
-        return jsonify({"status": "error", "message": "Unauthorized device"}), 401
-
-    data = json_body()
+@require_device
+def rfid_scan(data, node_code):
     uid = rfid_uid(data.get("uid"))
     compact_uid = uid.replace(":", "")
-    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
 
     with get_connection() as conn:
         with conn.cursor() as cur:

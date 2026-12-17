@@ -4,7 +4,12 @@ from threading import Barrier
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from tests.postgres_fixture import PostgreSQLTest, backend
+from tests.postgres_fixture import (
+    SYNTHETIC_DEVICE_KEYS,
+    SYNTHETIC_DEVICE_SETTINGS,
+    PostgreSQLTest,
+    backend,
+)
 
 
 class RFIDTests(PostgreSQLTest):
@@ -181,7 +186,7 @@ class RFIDTests(PostgreSQLTest):
             with backend.app.test_client() as client:
                 return client.post("/api/rfid-scan", base_url=self.base_url,
                                    json={"uid": self.uid, "node_code": "RFID-01"},
-                                   headers={"X-Device-Key": "synthetic-node-key"}).json
+                                   headers={"X-Device-Key": SYNTHETIC_DEVICE_KEYS["RFID-01"]}).json
 
         def correct():
             fence.wait()
@@ -190,7 +195,7 @@ class RFIDTests(PostgreSQLTest):
                                    json={"reason": "Concurrent staff correction"},
                                    headers={"Authorization": f"Bearer {token}"}).status_code
 
-        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}), ThreadPoolExecutor(2) as pool:
+        with patch.dict(os.environ, SYNTHETIC_DEVICE_SETTINGS), ThreadPoolExecutor(2) as pool:
             scan_result, correction = pool.submit(scan), pool.submit(correct)
             outcome = (scan_result.result().get("result"), correction.result())
         self.assertIn(outcome, [("CHECK_OUT", 409), (None, 200)])
@@ -229,9 +234,9 @@ class RFIDTests(PostgreSQLTest):
                 fence.wait()
                 return client.post("/api/rfid-scan", base_url=self.base_url,
                                    json={"uid": self.uid, "node_code": node},
-                                   headers={"X-Device-Key": "synthetic-node-key"}).json
+                                   headers={"X-Device-Key": SYNTHETIC_DEVICE_KEYS[node]}).json
 
-        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}), ThreadPoolExecutor(2) as pool:
+        with patch.dict(os.environ, SYNTHETIC_DEVICE_SETTINGS), ThreadPoolExecutor(2) as pool:
             results = list(pool.map(scan, ["RFID-01", "RFID-TEST"]))
         self.assertCountEqual([r["status"] for r in results], ["ok", "ignored"])
         self.assertEqual([r.get("result") for r in results if r["status"] == "ok"], ["CHECK_IN"])
@@ -283,9 +288,9 @@ class RFIDTests(PostgreSQLTest):
             with backend.app.test_client() as client:
                 return client.post("/api/rfid-scan", base_url=self.base_url,
                                    json={"uid": self.uid, "node_code": "RFID-01"},
-                                   headers={"X-Device-Key": "synthetic-node-key"})
+                                   headers={"X-Device-Key": SYNTHETIC_DEVICE_KEYS["RFID-01"]})
 
-        with patch.dict(os.environ, {"DEVICE_API_KEY": "synthetic-node-key"}), ThreadPoolExecutor(1) as pool:
+        with patch.dict(os.environ, SYNTHETIC_DEVICE_SETTINGS), ThreadPoolExecutor(1) as pool:
             with self.connect(autocommit=True) as editor, self.connect(autocommit=True) as observer:
                 with editor.transaction():
                     # Take the same lock that the member-update endpoint takes.

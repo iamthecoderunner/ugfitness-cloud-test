@@ -38,6 +38,8 @@ Verify both sketches in Arduino IDE. **Stop** if a build fails, selects an unexp
 
 ## 3. Cut over the device key and upload
 
+These steps document the shared-key release. For the per-node credential rollout and rollback, follow the [Patch 06 transition procedure](../docs/patch06-security-hardening.md).
+
 1. Schedule one window for both boards and agree how staff will record attendance while the reader is unavailable. Stage both verified builds with the same replacement key and record the known-good source and configuration for recovery. Confirm the effective secret source for `DEVICE_API_KEY` privately. The Flask API accepts one shared key at a time.
 2. Under separate authorization, replace the effective `DEVICE_API_KEY` through the existing Azure App Service setting or its approved Key Vault reference. Confirm the app has picked up the new secret and health has stabilized. Expect a short gap while both nodes transition.
 3. Connect and select one board's COM port at a time. Verify the sketch name and board/port, click **Upload**, then open Serial Monitor at `115200`. Wait for Wi-Fi, `NTP clock synchronized`, and `RFID heartbeat accepted (HTTP 200)` or `Comfort reading accepted`, as appropriate. Label the board with the release reference privately.

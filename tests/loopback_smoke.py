@@ -11,6 +11,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from package_release import ROOT, deployment_files, package_release
+from tests.postgres_fixture import SYNTHETIC_DEVICE_KEYS
 from tests.web_fixture import web_server
 
 
@@ -61,7 +62,7 @@ def main():
                     "SMOKE_USERNAME": "staff",
                     "SMOKE_PASSWORD": "Synthetic Browser Password 27",
                     "SMOKE_REVISION": revision,
-                    "DEVICE_API_KEY": "synthetic-browser-device-key",
+                    "DEVICE_API_KEY": SYNTHETIC_DEVICE_KEYS["RFID-01"],
                     "SMOKE_NODE_CODE": "RFID-01",
                 }, timeout=90)
             finally:

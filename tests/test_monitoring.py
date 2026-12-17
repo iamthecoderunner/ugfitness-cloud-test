@@ -30,7 +30,7 @@ class MonitoringTests(PostgreSQLTest):
     def test_heartbeat_authorization_and_node_status(self):
         data = {"node_code": "RFID-01", "firmware_version": "synthetic-test"}
         self.assertEqual(self.request("POST", "/api/node-heartbeat", json=data).status_code, 401)
-        self.assertEqual(self.device_request("/api/node-heartbeat", {"node_code": "unknown"}).status_code, 404)
+        self.assertEqual(self.device_request("/api/node-heartbeat", {"node_code": "unknown"}).status_code, 401)
         self.assertEqual(self.device_request("/api/node-heartbeat", {"node_code": "RFID-01", "firmware_version": []})
                          .status_code, 400)
         self.assertEqual(self.device_request("/api/node-heartbeat", data).status_code, 200)

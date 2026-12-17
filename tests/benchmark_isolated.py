@@ -16,11 +16,10 @@ from unittest.mock import patch
 
 from werkzeug.serving import WSGIRequestHandler, make_server
 
-from tests.postgres_fixture import backend, isolated_database
+from tests.postgres_fixture import SYNTHETIC_DEVICE_KEYS, SYNTHETIC_DEVICE_SETTINGS, backend, isolated_database
 
 
 PASSWORD = "Synthetic benchmark staff password"
-DEVICE_KEY = "synthetic-benchmark-device"
 UIDS = [f"FA:CE:60:{number:02X}" for number in range(1, 29)]
 
 
@@ -110,7 +109,7 @@ def dataset(rows):
                         active -= 1
 
         with patch.object(backend, "get_connection", tracked_connection), patch.dict(
-            os.environ, {"DEVICE_API_KEY": DEVICE_KEY},
+            os.environ, SYNTHETIC_DEVICE_SETTINGS,
         ):
             with make_server("127.0.0.1", 0, backend.app, threaded=True, request_handler=QuietRequests) as server:
                 worker = Thread(target=server.serve_forever, daemon=True)
@@ -128,7 +127,7 @@ def dataset(rows):
 
                     def scan(index):
                         return call(port, "/api/rfid-scan", payload={"node_code": "RFID-01", "uid": UIDS[index]},
-                                    headers={"X-Device-Key": DEVICE_KEY})
+                                    headers={"X-Device-Key": SYNTHETIC_DEVICE_KEYS["RFID-01"]})
 
                     def measure(label, count, clients, operation, expected):
                         nonlocal peak
