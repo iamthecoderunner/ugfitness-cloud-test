@@ -1,5 +1,9 @@
 # UG Fitness development checkpoint
 
+## Patch 06 production security hardening
+
+- `security/production-hardening` starts at `d54b090668608639a270d3828bd5aeab6b768442`. The application requires PostgreSQL server certificate and hostname verification. Five focused checks passed against PostgreSQL 17 and a local test CA. [Trust configuration](docs/patch06-security-hardening.md)
+
 ## Patch 05C acceptance review
 
 - `fix/patch05c-acceptance` starts at `7160ce7`. Android staff can interpret the effective advisories for a fresh reading when the Environment Sensor is reporting online. The interfaces qualify recorded occupancy and environmental readings during a device interruption even when the backend is connected. [Reporting and API notes](docs/patch05c-contextual-insights.md)

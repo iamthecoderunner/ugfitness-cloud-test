@@ -41,13 +41,33 @@ PHILIPPINE_TZ = ZoneInfo("Asia/Manila")
 # DATABASE / GENERAL HELPERS
 # ============================================================
 
+class DatabaseConfigurationError(ValueError):
+    pass
+
+
 def get_connection():
+    host = os.environ.get("DBHOST", "")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", host):
+        raise DatabaseConfigurationError("Set DBHOST to a single TCP hostname or address.")
+    if not os.environ.get("DBUSER") or not os.environ.get("DBPASSWORD"):
+        raise DatabaseConfigurationError("Set DBUSER and DBPASSWORD.")
+    if os.environ.get("SSLMODE", "verify-full") != "verify-full":
+        raise DatabaseConfigurationError("Set SSLMODE to verify-full.")
+    root_cert = os.environ.get("PGSSLROOTCERT", "system")
+    if root_cert != "system" and (
+        not Path(root_cert).is_absolute() or not Path(root_cert).is_file()
+    ):
+        raise DatabaseConfigurationError("Set PGSSLROOTCERT to system or a trusted absolute CA PEM path.")
+
     return psycopg.connect(
-        host=os.environ["DBHOST"],
+        host=host,
+        port=os.environ.get("DBPORT"),
         dbname=os.environ.get("DBNAME", "postgres"),
         user=os.environ["DBUSER"],
         password=os.environ["DBPASSWORD"],
-        sslmode=os.environ.get("SSLMODE", "require"),
+        sslmode="verify-full",
+        sslrootcert=root_cert,
+        gssencmode="disable",
         connect_timeout=5,
     )
 
@@ -72,6 +92,12 @@ def database_failure(error):
     if isinstance(error, psycopg.OperationalError):
         return jsonify(status="error", message="Database temporarily unavailable."), 503
     return jsonify(status="error", message="Could not complete the database operation."), 500
+
+
+@app.errorhandler(DatabaseConfigurationError)
+def database_configuration_failure(error):
+    app.logger.error("Database configuration is incomplete for %s. %s", request.endpoint, error)
+    return jsonify(status="error", message="Database temporarily unavailable."), 503
 
 
 @app.after_request
