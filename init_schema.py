@@ -201,8 +201,9 @@ def initialize_schema(conn):
         ON CONFLICT (node_code) DO NOTHING;
         """)
 
-        indexes = Path(__file__).with_name("migrations") / "001_operational_indexes.sql"
-        cur.execute(indexes.read_text(encoding="utf-8"))
+        migrations = Path(__file__).with_name("migrations")
+        for filename in ("001_operational_indexes.sql", "002_login_failures.sql"):
+            cur.execute((migrations / filename).read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     with get_connection() as conn:

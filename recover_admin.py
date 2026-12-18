@@ -3,15 +3,29 @@
 import argparse
 import getpass
 import os
+from pathlib import Path
 import sys
 import warnings
 
 import psycopg
+from dotenv import dotenv_values
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
 class RecoveryError(Exception):
     pass
+
+
+def private_database_values(path):
+    try:
+        if not path.is_file():
+            raise RecoveryError("Select the approved private database .env file.")
+        values = dotenv_values(path, interpolate=False)
+    except (OSError, UnicodeError):
+        raise RecoveryError("Could not read the approved private database .env file.") from None
+    if not values.get("DBUSER") or not values.get("DBPASSWORD"):
+        raise RecoveryError("The private database .env must contain DBUSER and DBPASSWORD.")
+    return {key: values[key] for key in ("DBHOST", "DBNAME", "DBPORT", "DBUSER", "DBPASSWORD") if key in values}
 
 
 def connection_settings(host, database, port, env):
@@ -31,6 +45,7 @@ def connection_settings(host, database, port, env):
         "user": user,
         "sslmode": "verify-full",
         "sslrootcert": env.get("PGSSLROOTCERT", "system"),
+        "gssencmode": "disable",
         "connect_timeout": 5,
     }
     if env.get("DBPASSWORD"):
@@ -98,6 +113,7 @@ def main():
     parser.add_argument("--database", required=True, help="Exact DBNAME used by the intended application")
     parser.add_argument("--port", type=int, default=5432)
     parser.add_argument("--username", required=True, help="Exact existing administrator username")
+    parser.add_argument("--database-env", type=Path, help="Approved private database .env file")
     args = parser.parse_args()
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise SystemExit("Run recovery interactively in a private terminal.")
@@ -105,7 +121,10 @@ def main():
         raise SystemExit("Specify a valid existing administrator username.")
 
     try:
-        settings = connection_settings(args.host, args.database, args.port, os.environ)
+        env = os.environ
+        if args.database_env is not None:
+            env = {**os.environ, **private_database_values(args.database_env)}
+        settings = connection_settings(args.host, args.database, args.port, env)
         with psycopg.connect(**settings, autocommit=True) as conn:
             account_id, row_version = find_admin(conn, args.username)
             confirmation = f"RESET {args.host}:{args.port}/{args.database} #{account_id}"

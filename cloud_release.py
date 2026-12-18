@@ -15,8 +15,8 @@ import warnings
 
 import psycopg
 
-from recover_admin import RecoveryError, find_admin
-from release_schema import ReleaseError, apply_migration, check_database
+from recover_admin import RecoveryError, find_admin, private_database_values
+from release_schema import ReleaseError, apply_migration, check_database, check_login_migration
 from smoke_test import run_smoke
 
 ROOT = Path(__file__).resolve().parent
@@ -28,14 +28,18 @@ DB_HOST = "ugfitness-capstone-db.postgres.database.azure.com"
 DATABASE = "postgres"
 REPO = "iamthecoderunner/ugfitness-cloud-test"
 REMOTE = "https://github.com/" + REPO + ".git"
-BRANCH = "development/defense-readiness"
+BRANCH = "release/integrated-defense-candidate"
 WORKFLOW = "main_ugfitness-capstone-api.yml"
 WORKFLOW_NAME = "Build and deploy Python app to Azure Web App - ugfitness-capstone-api"
-BASELINE = "01b41110b637d0facaaf3a18ab91cb330e4cc4e8"
-ROLLBACK_RUN = 48658244778
+BASELINE = "3343ac275e4261a7c14548ea0715973ae3d5355d"
+ROLLBACK_RUN = 48972522411
+LOGIN_MIGRATION = "migrations/002_login_failures.sql"
+APPROVED_LOGIN_MIGRATION_BLOB = "02c4608334b994185d47d0fe4ada6b07f71158f1"
 
 
 def run(*args, timeout=60):
+    if args[0] == "az" and sys.platform == "win32":
+        args = ("az.cmd", *args[1:])
     try:
         return subprocess.run(
             args, cwd=ROOT, capture_output=True, text=True, check=True, timeout=timeout,
@@ -57,7 +61,18 @@ def verify_candidate(commit):
     run("git", "merge-base", "--is-ancestor", BASELINE, commit)
     remote_ref = run("git", "ls-remote", REMOTE, "refs/heads/" + BRANCH).split()
     if not remote_ref or remote_ref[0] != commit:
-        raise ReleaseError("The selected commit differs from the published development branch.")
+        raise ReleaseError("The selected commit differs from the published integrated release branch.")
+
+
+def requires_login_migration(commit):
+    entry = run("git", "ls-tree", commit, "--", LOGIN_MIGRATION)
+    if entry:
+        if entry.split() != ["100644", "blob", APPROVED_LOGIN_MIGRATION_BLOB, LOGIN_MIGRATION]:
+            raise ReleaseError("The candidate's migration 002 differs from the approved source.")
+        return True
+    if "login_failures" in run("git", "show", f"{commit}:app.py"):
+        raise ReleaseError("The candidate requires the approved migration 002 source.")
+    return False
 
 
 def verify_app():
@@ -89,38 +104,67 @@ def verify_restore_window():
 def verify_rollback(run_id):
     record = json_output(
         "gh", "run", "view", str(run_id), "--repo", REPO,
-        "--json", "conclusion,headBranch,headSha,workflowName",
+        "--json", "conclusion,displayTitle,event,headBranch,headSha,workflowName",
     )
     if (
         record.get("conclusion") != "success"
         or record.get("headBranch") != "main"
         or record.get("workflowName") != WORKFLOW_NAME
         or not re.fullmatch(r"[0-9a-f]{40}", record.get("headSha") or "")
-        or (run_id == ROLLBACK_RUN and record["headSha"] != BASELINE)
     ):
         raise ReleaseError("The rollback run does not identify a verified successful main deployment.")
-    print(f"Rollback workflow run {run_id} at {record['headSha']}.")
+
+    revision = record["headSha"]
+    if record.get("event") == "workflow_dispatch":
+        deployment = re.fullmatch(r"UG Fitness ([0-9a-f]{40}) [0-9a-f]{32}", record.get("displayTitle") or "")
+        if not deployment:
+            raise ReleaseError("The rollback dispatch title does not identify the exact packaged revision.")
+        revision = deployment[1]
+        source_tree = run("git", "rev-parse", revision + "^{tree}")
+        workflow_tree = run("git", "rev-parse", record["headSha"] + "^{tree}")
+        if source_tree != workflow_tree:
+            raise ReleaseError("The rollback package tree differs from the workflow's main tree.")
+    elif record.get("event") != "push":
+        raise ReleaseError("The rollback run has an unexpected trigger.")
+    if run_id == ROLLBACK_RUN and revision != BASELINE:
+        raise ReleaseError("The default rollback run does not identify the recorded production revision.")
+    print(f"Rollback workflow run {run_id}, packaged revision {revision}.")
 
 
-def database_connection(*, read_only):
-    user = os.environ.get("PGUSER")
-    if not user or os.environ.get("PGHOSTADDR") or os.environ.get("PGSERVICE"):
-        raise ReleaseError("Set PGUSER for the intended operator and clear PGHOSTADDR and PGSERVICE.")
+def database_connection(*, read_only, database_env=None):
+    if os.environ.get("PGHOSTADDR") or os.environ.get("PGSERVICE"):
+        raise ReleaseError("Clear PGHOSTADDR and PGSERVICE before connecting.")
+    if database_env is None:
+        user = os.environ.get("PGUSER")
+        if not user:
+            raise ReleaseError("Select the approved database .env or set PGUSER for the intended operator.")
+        login = {"user": user}
+    else:
+        values = private_database_values(database_env)
+        if (values.get("DBHOST", DB_HOST), values.get("DBNAME", DATABASE), values.get("DBPORT", "5432")) != (
+            DB_HOST, DATABASE, "5432"
+        ):
+            raise ReleaseError("The private database .env differs from the approved production database target.")
+        login = {"user": values["DBUSER"], "password": values["DBPASSWORD"]}
     options = "-c search_path=public"
     if read_only:
         options += " -c default_transaction_read_only=on"
     return psycopg.connect(
-        host=DB_HOST, dbname=DATABASE, port=5432, user=user,
+        host=DB_HOST, dbname=DATABASE, port=5432, **login,
         sslmode="verify-full", sslrootcert=os.environ.get("PGSSLROOTCERT", "system"),
+        gssencmode="disable",
         connect_timeout=8, application_name="ugfitness-release", options=options, autocommit=True,
     )
 
 
-def read_database(*, admin=None, list_admins=False, require_migration=False):
-    with database_connection(read_only=True) as conn, conn.transaction():
+def read_database(*, admin=None, list_admins=False, require_migration=False, app_db_role=None, database_env=None):
+    with database_connection(read_only=True, database_env=database_env) as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '30s'")
         report = check_database(conn, DATABASE, require_migration=require_migration)
+        if app_db_role is not None:
+            check_login_migration(conn, "public", app_db_role)
+            print("Migration 002 schema, indexes and App Service role privileges verified read-only.")
         if admin:
             account_id, _ = find_admin(conn, admin)
             print(f"Exact active administrator ID {account_id} confirmed.")
@@ -139,13 +183,14 @@ def read_database(*, admin=None, list_admins=False, require_migration=False):
     return report
 
 
-def preflight(args):
+def preflight(args, *, app_db_role=None):
     verify_candidate(args.commit)
     verify_app()
     verify_restore_window()
     verify_rollback(args.rollback_run)
     report = read_database(admin=args.admin, list_admins=args.list_admins,
-                           require_migration=args.action == "deploy")
+                           require_migration=args.action == "deploy",
+                           app_db_role=app_db_role, database_env=args.database_env)
     print(f"Read-only preflight passed for {args.commit}.")
     return report
 
@@ -164,10 +209,10 @@ def confirm(phrase):
         raise ReleaseError("Authorization did not match.")
 
 
-def migrate(commit):
+def migrate(commit, *, database_env=None):
     confirm(f"MIGRATE {DB_HOST}/{DATABASE} {commit}")
     verify_restore_window()
-    with database_connection(read_only=False) as conn:
+    with database_connection(read_only=False, database_env=database_env) as conn:
         apply_migration(conn, DATABASE)
     print("Additive indexes verified.")
 
@@ -211,6 +256,8 @@ def main():
     parser.add_argument("action", choices=("preflight", "migrate", "deploy", "release", "smoke"))
     parser.add_argument("--commit", required=True, help="Full SHA of the reviewed candidate")
     parser.add_argument("--admin", help="Exact active administrator username")
+    parser.add_argument("--database-env", type=Path, help="Approved private database .env file")
+    parser.add_argument("--app-db-role", help="Effective database role from the App Service TLS probe")
     parser.add_argument("--list-admins", action="store_true", help="Show active administrator IDs and usernames in a private terminal")
     parser.add_argument("--rollback-run", type=int, default=ROLLBACK_RUN)
     args = parser.parse_args()
@@ -227,14 +274,21 @@ def main():
             verify_app()
             smoke(args.commit, args.admin)
             return
-        report = preflight(args)
+        app_db_role = None
+        if args.action in {"release", "deploy"} or (args.action == "preflight" and args.app_db_role is not None):
+            if requires_login_migration(args.commit):
+                if not args.app_db_role or not args.app_db_role.strip():
+                    raise ReleaseError("Set --app-db-role to the effective role verified in App Service.")
+                app_db_role = args.app_db_role
+        report = preflight(args, app_db_role=app_db_role)
         if args.action in {"release", "deploy"}:
             verify_main_tree(args.commit)
         if args.action in {"release", "migrate"} and report.unapplied_indexes:
-            migrate(args.commit)
+            migrate(args.commit, database_env=args.database_env)
         if args.action in {"release", "deploy"}:
             confirm(f"DEPLOY {APP} {args.commit}")
-            read_database(admin=args.admin, require_migration=True)
+            read_database(admin=args.admin, require_migration=True,
+                          app_db_role=app_db_role, database_env=args.database_env)
             verify_main_tree(args.commit)
             watch_deployment(args.commit)
             smoke(args.commit, args.admin)

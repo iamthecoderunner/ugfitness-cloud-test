@@ -1,11 +1,11 @@
 # UG Fitness engineering handover
 
-Use the current release and acceptance documents for the consolidated candidate on `development/defense-readiness`. The QA review is recorded at `499c5dc` on `review/final-qa`. The original `fix/predeployment` instructions document an earlier automatic deployment and provide historical context for the workflow transition.
+The integrated Patch 05 review is on `release/integrated-defense-candidate`. Match the exact SHA in the integration draft, the packaged revision and private release receipts. The owner reports that the installed ESP32 nodes communicate securely with the current deployment. Production promotion, physical reliability and academic acceptance remain owner gates.
 
-- [Windows PowerShell owner execution guide](docs/windows-owner-execution.md)
-- [Release candidate and verification evidence](docs/release-candidate.md)
-- [Isolated release rehearsal and legacy workflow transition](docs/release-rehearsal.md)
-- [QA findings and evidence](docs/final-qa.md)
-- [Owner acceptance checklist](docs/owner-acceptance.md)
+- [Integrated candidate and actual test evidence](docs/release-candidate.md)
+- [System architecture, data dictionary and interface contracts](docs/system-reference.md)
+- [Windows deployment and rollback runbook](docs/windows-owner-execution.md) · [Exact-package rehearsal](docs/release-rehearsal.md)
+- [Design tokens](docs/patch04-design.md) · [Security audit](docs/security-review.md) · [Performance benchmark](docs/performance-benchmarks.md)
+- [Owner acceptance checklist](docs/owner-acceptance.md) · [Technical evaluation](docs/technical-evaluation.md) · [Requirements traceability](docs/requirements-traceability.md) · [Defense demonstration and panel questions](docs/defense-demo.md)
 
-The old rollback reference `02406e7` belongs to the original predeployment record. The current review uses reported production baseline `01b4111` and requires the owner to confirm the applicable successful run in Azure before relying on it. [Historical handover](https://github.com/iamthecoderunner/ugfitness-cloud-test/blob/09ef8eb65b73039ba5b8baf508bd97b7bff3d4c9/HANDOVER.md)
+The current rollback evidence refers to revision `3343ac2` from manual workflow run `48972522411`. The original automatic workflow reference belongs to an earlier release. [Current rollback evidence](docs/release-rehearsal.md) · [Historical handover](https://github.com/iamthecoderunner/ugfitness-cloud-test/blob/3343ac275e4261a7c14548ea0715973ae3d5355d/HANDOVER.md)

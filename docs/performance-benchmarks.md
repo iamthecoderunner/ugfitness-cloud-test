@@ -1,55 +1,65 @@
-# Isolated software benchmark
+# Integrated software performance and recovery
 
-Measured on December 12, 2026 (Philippine time) against application revision `10dbe881e65d14d14fc66c8156a52116c5cf04e9`. The Cloud executor reported AMD EPYC 7763, a two-vCPU cgroup quota, 8 GiB memory limit, Linux x86-64 kernel 6.18.64 and Python 3.14.10. PostgreSQL 17.12 ran in the existing isolated container over an explicitly bound loopback port. Flask used threaded Werkzeug HTTP over loopback, and the benchmark counted real libpq opens. Login used the application's default password hashing.
+The Patch 05 runtime checkpoint `7b9c7d33a8b33f989038d95abd3e6173c6c23df1` ran on the selected Linux Cloud executor with Python 3.14.10 and PostgreSQL 17.12. The harness used threaded Werkzeug HTTP and libpq over loopback, without connection pooling. It seeded two disposable schemas with 250 or 5,000 rows in each of the visit, RFID scan and comfort tables. Each schema also had 28 synthetic members with cards. The 432 measured requests produced zero unexpected outcomes, and each dataset finished with the expected 25 open visits.
 
-Each run used one synthetic staff account, 28 members with synthetic card identifiers and both configured node types. Before the first measured request, each of the three history tables contained either 250 or 5,000 rows. Each run used a separate disposable schema and the low-volume sequence ran first. The history request covered 168 hours in 15-minute bins. Request counts exclude seeding, one initial bearer login and final checks. End-to-end times include reading and decoding the response. The p95 uses nearest rank, and expected duplicate ignores count as successes.
+Use an isolated PostgreSQL database named `ugfitness_test` on an explicit loopback port and set `UG_TEST_DATABASE_URL` privately. Run from the repository root with the pinned Python environment. The supplementary plan script is included under `reproduce` in the private evidence ZIP.
 
 ```sh
-.venv/bin/python -m tests.benchmark_isolated
+python -m tests.benchmark_isolated > benchmark.json
+PYTHONPATH=. python /path/to/reproduce/history-plan.py > history-plan.json
 ```
 
-Supply the fixture's isolated `UG_TEST_DATABASE_URL` privately. The test fixture requires the database name `ugfitness_test` and an explicit loopback address and port. [Benchmark implementation](../tests/benchmark_isolated.py) · [Database isolation](../tests/postgres_fixture.py)
+## API latency
 
-## Recorded requests
+Each value is elapsed client time in milliseconds. The p95 uses the nearest-rank sample. Concurrency is the executor pool size. Results include local transport, application processing and database connection setup.
 
-### 250 seeded rows per history table
+### 250 rows per history table
 
-216 measured requests over 5.977 seconds of workload time.
+| Case | Requests | Clients | Median ms | p95 ms | Peak database connections | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Staff login | 12 | 1 | 241.01 | 351.18 | 1 | 0 |
+| Staff login burst | 12 | 4 | 616.50 | 798.07 | 4 | 0 |
+| Dashboard live | 36 | 1 | 63.04 | 199.98 | 1 | 0 |
+| Dashboard live burst | 64 | 8 | 418.75 | 805.96 | 7 | 0 |
+| Public remote floor | 36 | 1 | 32.50 | 59.75 | 1 | 0 |
+| Environmental history | 24 | 4 | 187.25 | 346.15 | 4 | 0 |
+| RFID distinct cards | 8 | 1 | 65.10 | 118.20 | 1 | 0 |
+| RFID same reader burst | 16 | 8 | 309.51 | 707.16 | 8 | 0 |
+| RFID repeated-card burst | 8 | 8 | 189.49 | 247.91 | 7 | 0 |
 
-| Workload | Requests | Clients | Seconds | Median ms | p95 ms | Error rate | DB opens / peak open |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Staff login | 12 | 1 | 1.486 | 118.35 | 160.79 | 0.00% | 12 / 1 |
-| Staff login burst | 12 | 4 | 0.923 | 277.60 | 406.90 | 0.00% | 12 / 4 |
-| Dashboard live | 36 | 1 | 1.044 | 26.80 | 39.70 | 0.00% | 72 / 1 |
-| Dashboard live burst | 64 | 8 | 1.098 | 135.91 | 177.08 | 0.00% | 128 / 6 |
-| Public remote floor | 36 | 1 | 0.587 | 14.63 | 28.98 | 0.00% | 36 / 1 |
-| Environmental history | 24 | 4 | 0.359 | 56.14 | 70.78 | 0.00% | 48 / 3 |
-| RFID distinct cards | 8 | 1 | 0.163 | 20.14 | 21.73 | 0.00% | 8 / 1 |
-| RFID same reader burst | 16 | 8 | 0.234 | 90.92 | 220.94 | 0.00% | 16 / 8 |
-| RFID repeated-card burst | 8 | 8 | 0.083 | 63.97 | 73.92 | 0.00% | 8 / 6 |
+### 5,000 rows per history table
 
-### 5,000 seeded rows per history table
+| Case | Requests | Clients | Median ms | p95 ms | Peak database connections | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Staff login | 12 | 1 | 217.51 | 269.59 | 1 | 0 |
+| Staff login burst | 12 | 4 | 537.26 | 712.25 | 3 | 0 |
+| Dashboard live | 36 | 1 | 90.21 | 142.10 | 1 | 0 |
+| Dashboard live burst | 64 | 8 | 493.59 | 710.95 | 7 | 0 |
+| Public remote floor | 36 | 1 | 38.68 | 64.15 | 1 | 0 |
+| Environmental history | 24 | 4 | 138.79 | 185.05 | 3 | 0 |
+| RFID distinct cards | 8 | 1 | 53.97 | 67.86 | 1 | 0 |
+| RFID same reader burst | 16 | 8 | 295.70 | 603.34 | 8 | 0 |
+| RFID repeated-card burst | 8 | 8 | 337.43 | 424.83 | 8 | 0 |
 
-216 measured requests over 6.085 seconds of workload time.
+Each repeated-card burst committed one check-in and ignored seven repeats. Eight concurrent workers reached up to eight active database connections. The largest measured p95 was 805.96 ms for the dashboard burst at the smaller fixture size. The two workload runs share a Cloud executor, so the timing differences are insufficient to isolate a scaling trend.
 
-| Workload | Requests | Clients | Seconds | Median ms | p95 ms | Error rate | DB opens / peak open |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Staff login | 12 | 1 | 1.412 | 118.36 | 138.70 | 0.00% | 12 / 1 |
-| Staff login burst | 12 | 4 | 0.942 | 288.11 | 422.79 | 0.00% | 12 / 3 |
-| Dashboard live | 36 | 1 | 0.939 | 26.13 | 28.96 | 0.00% | 72 / 1 |
-| Dashboard live burst | 64 | 8 | 1.172 | 137.18 | 188.32 | 0.00% | 128 / 7 |
-| Public remote floor | 36 | 1 | 0.589 | 16.20 | 18.58 | 0.00% | 36 / 1 |
-| Environmental history | 24 | 4 | 0.420 | 69.56 | 80.65 | 0.00% | 48 / 3 |
-| RFID distinct cards | 8 | 1 | 0.170 | 20.87 | 23.30 | 0.00% | 8 / 1 |
-| RFID same reader burst | 16 | 8 | 0.321 | 115.20 | 272.10 | 0.00% | 16 / 8 |
-| RFID repeated-card burst | 8 | 8 | 0.120 | 93.84 | 116.79 | 0.00% | 8 / 8 |
+## Database query plan
 
-## Observations and limits
+The supplementary script extracts the actual parameterized aggregate SELECT from the history route. It analyzes the synthetic tables, warms the query and takes 12 executions with `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` per dataset. The 168-hour query uses 15-minute buckets and a 1,000-row limit.
 
-- Both repeated-card bursts produced one check-in and seven controlled ignores. Each dataset finished with 25 open visits, consistent with the eight sequential and 16 concurrent distinct-card entries plus one repeated-card entry.
-- Four-client authentication p95 was 406.90 ms and 422.79 ms, compared with 160.79 ms and 138.70 ms sequentially. Median libpq open time during the larger login burst was 15.63 ms. Password hashing and concurrent CPU scheduling contribute to the difference. A profiler would be needed to allocate the times precisely.
-- Each live dashboard request opened two database connections, one for current credentials and one for the snapshot. In the larger run, eight clients raised the live-dashboard p95 from 28.96 ms to 188.32 ms and held up to seven database connections at once. The benchmark found no errors at this load.
-- The same-reader RFID burst serialized on the reader row. Its p95 rose from 23.30 ms at one client to 272.10 ms at eight in the larger dataset. History p95 rose from 70.78 ms to 80.65 ms across the two dataset sizes. These single short runs do not establish a throughput ceiling.
-- The rendered browser suite restored staff live data in 3,311 ms and the floor in 2,012 ms after simulated request failures were removed. Each is a single observed recovery. The suite verified one outstanding live poll while a response was held and verified that live polling stops on the member directory. [Browser scenarios](../tests/dashboard.test.cjs)
+| Seeded sensor rows | Observed intervals | Planning p50 / p95 ms | Execution p50 / p95 ms | Median shared buffer hits |
+| ---: | ---: | ---: | ---: | ---: |
+| 250 | 5 | 0.21 / 0.42 | 0.19 / 0.54 | 4 |
+| 5,000 | 84 | 0.27 / 0.59 | 5.01 / 6.14 | 43 |
 
-These measurements describe one isolated software run. Production worker configuration, WAN and TLS latency, hardware scanning and Wi-Fi, and competing production requests require their own measurements. The companion exact-package smoke exercised isolated HTTPS. Review production capacity and login ingress policies when the owner collects authorized operational evidence. [Physical test protocols](technical-evaluation.md)
+Both measured plans grouped and sorted results from a hash join and sequential scans. The requested window covered the generated sensor history. The larger fixture SQL execution p95 was 6.14 ms. Its endpoint p95 was 185.05 ms under four clients and included the rest of the request path. The measured query plan gives limited evidence for a larger or differently distributed deployment.
+
+## Client and device behavior
+
+- Chromium restored visible staff live updates in 3.515 s and public floor updates in 1.896 s after the respective intercepted route resumed. These are individual recovery observations through polling and rendering. The browser suite also verified that delayed requests stay serial within their groups and focus survives redraw. [Browser harness](../tests/dashboard.test.cjs)
+
+- Flutter widget tests used synthetic responses and a controlled clock. They verified manual refresh, non-overlap, foreground scheduling, paused background polling, stale data and recovery. The application source uses a nominal 15-second interval. Phone and Azure latency depend on the approved physical test run. [Widget tests](../flutter_monitor/test/monitor_widget_test.dart)
+
+- The RFID host fixture used simulated readiness, clock and HTTP. It observed the startup heartbeat, 20 scheduled heartbeats over ten idle minutes, a heartbeat after simulated reconnect and a single send for an ambiguous scan. Physical timing, Wi-Fi recovery, sample loss and sensor accuracy are owner acceptance evidence. [Physical procedures](technical-evaluation.md)
+
+These measurements estimate behavior of the isolated workload only. Earlier QA used a distinct runtime snapshot. [Earlier benchmark](https://github.com/iamthecoderunner/ugfitness-cloud-test/blob/499c5dc32ad9575ab50eb3dbfc54b8d69db28b0a/docs/performance-benchmarks.md)

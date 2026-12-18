@@ -20,7 +20,7 @@ flowchart LR
     CI -->|OIDC and allowlisted source ZIP| App
 ```
 
-The installed firmware sources use the Azure HTTPS URLs, validate a configured root CA and initialize time with NTP. The Android client requires HTTPS and rejects redirects. The same-origin web UI serves its scripts and styles with the Flask application. Azure ingress, actual database TLS configuration and deployed workflow run require owner-side acceptance. [Firmware](../firmware) · [Application](../app.py) · [Release workflow](../.github/workflows/main_ugfitness-capstone-api.yml)
+UG Control serves the staff interface and UG Live serves the public floor view from the same Flask application. UG Monitor uses the same aggregate API through its remote response shape. The ESP32 boards use the Azure HTTPS URLs, validate the configured root CA and hostname, and wait for NTP synchronization. The Android transport requires HTTPS and rejects redirects. Verify the actual Azure ingress, database TLS and deployed revision during owner acceptance. [Firmware](../firmware/README.md) · [Application](../app.py) · [Release workflow](../.github/workflows/main_ugfitness-capstone-api.yml)
 
 ## Data model
 
@@ -52,13 +52,13 @@ Every visit has exactly one member or walk-in owner. Partial unique indexes perm
 | Table | Identifiers and relationships | Other columns and meaning |
 | --- | --- | --- |
 | `users` | Bigint `id`, unique `username` | `password_hash`, `full_name`, `role` (ADMIN, MANAGEMENT, STAFF), `active`, creation and update times. |
-| `members` | Bigint `id`, unique `member_code` | `full_name`, optional `membership_start` and `membership_end` dates, `account_status` (ACTIVE or INACTIVE), contact, notes and creation/update times. Effective status uses the Philippine calendar. |
+| `members` | Bigint `id`, unique `member_code` | `full_name VARCHAR(150)`, optional `membership_start` and `membership_end` dates, `account_status` (ACTIVE or INACTIVE), `contact_number VARCHAR(30)`, `notes TEXT`, and creation/update times. Effective status uses the Philippine calendar. |
 | `walkins` | Bigint `id` | `full_name`, optional `contact_number` and `notes`, creation time. |
 | `rfid_credentials` | Bigint `id`, unique `uid`, nullable `member_id` and `assigned_walkin_id` | `card_type` permanent or temporary, `status` ACTIVE, AVAILABLE, ASSIGNED or INACTIVE, creation/update times. The application recognizes canonical colon-separated and legacy compact uppercase UID forms. |
 | `iot_nodes` | Bigint `id`, unique `node_code` | `node_type` RFID or COMFORT, location, firmware version, enabled flag, `last_seen_at`, creation/update times. |
 | `visits` | Bigint `id`, exactly one owner, optional `credential_id` | `check_in_at`, optional `check_out_at`, OPEN or CLOSED, RFID or MANUAL entry and exit methods, creation time. |
 | `rfid_scan_events` | Bigint `id`, optional `node_id` | UID, result code, protected activity message, `scanned_at`. Recent scan time supports duplicate detection and generic floor feedback. |
-| `comfort_readings` | Bigint `id`, optional `node_id` | Celsius and relative humidity as numeric values with two decimal places, `recorded_at`. |
+| `comfort_readings` | Bigint `id`, optional `node_id` | `temperature_c NUMERIC(6,2)`, `humidity_percent NUMERIC(6,2)` with a 0–100 constraint, and `recorded_at`. The ingestion route also enforces the supported −20 to 80 °C range. |
 | `visit_corrections` | Bigint `id`, optional `visit_id` and `user_id` | Action, mandatory reason and creation time. Manual checkout commits this record with the visit and audit update. |
 | `alerts` | Bigint `id` | Alert type, INFO/WARNING/CRITICAL severity, message, acknowledged flag, creation and acknowledgement times. |
 | `audit_logs` | Bigint `id`, optional `user_id` | Action, optional entity type and ID, details, creation time. The entity reference is descriptive. |
@@ -76,10 +76,10 @@ Staff reads accept a current signed session or bearer token. Browser mutations w
 | GET `/floor` | Public | Entrance display page. |
 | GET `/api/health` | Public | Liveness and deployed revision when a valid marker exists. |
 | GET `/api/ready` | Public | Basic database and application-table readiness, with 503 when unavailable. |
-| POST `/api/auth/login` | Public, valid account required | Username/password sign-in, session cookie, CSRF value, bearer token and account fields. Invalid credentials return 401. |
+| POST `/api/auth/login` | Public, valid account required | Username/password sign-in, session cookie, CSRF value, bearer token and account fields. Invalid credentials return 401. Repeated failures can return 429 with `Retry-After`. |
 | POST `/api/auth/logout` | Session CSRF applies | Clears the browser session cookie. |
 | GET `/api/auth/me` | Staff | Current live account and session CSRF value for browser sessions. |
-| POST `/api/node-heartbeat` | Device | Enabled node code and optional firmware version, updates last-seen. |
+| POST `/api/node-heartbeat` | Device | Enabled node code, its provisioned `X-Device-Key` and optional firmware version. Updates last-seen. Ingestion also requires the matching key and registered node type. |
 | POST `/api/rfid-scan` | Device | Enabled RFID node and UID. Returns outcome, and visit/member or walk-in information on the applicable authorized device response. |
 | POST `/api/comfort-reading` | Device | Enabled comfort node, Celsius and relative humidity. Commits sample and last-seen, returns 201. |
 | GET `/api/dashboard/live` | Staff | One snapshot of occupancy, thresholds, open-visit table and 20 recent RFID outcomes. |
@@ -102,6 +102,18 @@ Staff reads accept a current signed session or bearer token. Browser mutations w
 | GET `/api/alerts`, POST `/api/alerts/<id>/ack` | Staff | List unacknowledged warnings or acknowledge one with an audit entry. |
 
 Device writes require `X-Device-Key`. Typical failures distinguish bad input (400), missing authorization (401), forbidden access (403), missing records (404), conflicts (409), oversized input (413) and database unavailability (503). The default monitoring caps and method-specific validation live in the route definitions. [Route implementations](../app.py) · [Smoke contract](../smoke_test.py)
+
+### Authorization matrix
+
+| Operation | Anonymous | Staff | Management or admin | Device credential |
+| --- | --- | --- | --- | --- |
+| Sign in with a valid active account, open public pages, read aggregate floor data and minimal health/readiness | Available | Available | Available | Available as public operations |
+| Read protected dashboard, occupancy, member, walk-in, node, comfort history, alert and crowd settings data | Denied | Allowed | Allowed | Denied without staff credentials |
+| Change member records, assign or release cards, register walk-ins, correct visits or acknowledge alerts | Denied | Allowed | Allowed | Denied without staff credentials |
+| Set crowd bands or read recent administrative audit entries | Denied | Denied | Allowed | Denied without staff credentials |
+| Submit heartbeat, RFID or comfort events | Device key required | Device key required | Device key required | Allowed for the registered enabled node under endpoint rules |
+
+Browser writes use the signed cookie and its CSRF token. Protected API reads can also use a valid staff bearer credential. Administrator password recovery is a separate operator tool with explicit target and account confirmation. [Authorization implementation](../app.py) · [Recovery](../recover_admin.py)
 
 ## Member RFID transaction
 
@@ -133,6 +145,21 @@ sequenceDiagram
 
 The reader suppresses repeated taps for 3.5 seconds. The server also checks a three-second scan and correction window. A card that is still active can check out an existing visit after its membership expires. Staff can reconcile a missed exit with a reason, including a legacy visit that references a replaced card. [RFID handler and correction](../app.py) · [RFID firmware](../firmware/rfid_node/rfid_node.ino)
 
+### Membership workflow
+
+```mermaid
+flowchart LR
+    Member["Staff creates a unique member record"] --> Dates["Set inclusive Philippine membership dates"]
+    Dates --> Assign["Assign an active permanent credential"]
+    Assign --> Gate["Reader resolves credential and open visit"]
+    Gate -->|No open visit, eligible| Entry["Open visit"]
+    Gate -->|Open visit, active credential| Exit["Close visit"]
+    Member --> Renew["Staff renews or deactivates the same record"]
+    Renew --> Gate
+```
+
+Credential replacement requires a closed visit. Date or account changes affect new entry eligibility. Authorized corrections preserve the original visit and add an audit record. [Membership routes and effective status](../app.py)
+
 ## Walk-in card lifecycle
 
 ```mermaid
@@ -160,6 +187,30 @@ flowchart LR
 
 High-temperature and high-humidity advisories open at configured settings, with implementation defaults of 28 °C and 70% RH. The ingestion path suppresses duplicate unacknowledged advisories of the same type for that node. RFID-01 sends a heartbeat nominally every 30 seconds. Staff status distinguishes ONLINE, STALE, OFFLINE, UNKNOWN and DISABLED. Default age bounds are 60 and 180 seconds. [Comfort firmware](../firmware/comfort_node/comfort_node.ino) · [Monitoring routes](../app.py)
 
+### RFID heartbeat and recovery
+
+```mermaid
+sequenceDiagram
+    participant R as RFID-01 network task
+    participant W as Saved Wi-Fi and NTP
+    participant A as Azure Flask API
+    participant D as PostgreSQL
+    R->>W: Connect using saved credentials and synchronize UTC clock
+    loop Startup and nominal 30-second intervals while ready
+        R->>A: Verified HTTPS POST heartbeat with device key and firmware version
+        A->>D: Update last-seen for enabled node code
+        A-->>R: Accepted or generic diagnostic status
+    end
+    Note over R: RFID polling runs independently
+    opt Wi-Fi interruption
+        R->>W: Retry saved profile with bounded backoff
+        W-->>R: Link and synchronized time ready
+        R->>A: Send an immediate heartbeat
+    end
+```
+
+Heartbeat updates node freshness without writing a visit. Each queued scan has a short validity window and a single POST attempt. Staff consult the ledger before repeating a presentation with an unconfirmed outcome. COMFORT-01 publishes a nominal sample every 15 seconds while connected and ready. [Reader scheduler](../firmware/rfid_node/rfid_node.ino) · [Shared network code](../firmware/libraries/UGFitnessDevice/src/UGFitnessDevice.cpp)
+
 ## Authentication and synchronization
 
 ```mermaid
@@ -176,7 +227,7 @@ flowchart LR
 
 The staff dashboard refreshes transactions every 3 seconds, facility data every 15 seconds and chart history every 60 seconds while monitoring is visible. Each group serializes its requests. A write can invalidate an older response before requesting a replacement. The floor display waits about 2 seconds after each refresh completes and pauses while hidden. It labels retained values when a request fails. [Dashboard polling](../static/dashboard.js) · [Floor polling](../static/floor.js)
 
-The Android monitor refreshes the remote floor view every 15 seconds by default while in the foreground. Staff monitoring adds the node-status request in parallel with the floor request. Resume triggers a refresh, sign-out clears in-memory staff state, and explicit credential expiry clears protected state. The Android app's estimated occupancy and advisory come from the same aggregate endpoint as the floor display, with the remote response shape. [Android transport](../flutter_monitor/lib/monitor_api.dart) · [Android lifecycle](../flutter_monitor/lib/main.dart)
+UG Monitor separates `MonitorApi` transport and typed `FacilitySnapshot` data from the Material 3 presentation and application lifecycle. It refreshes the remote floor view every 15 seconds by default while in the foreground. Staff monitoring adds the node-status request in parallel with the floor request. Resume triggers a refresh, sign-out clears in-memory staff state, and explicit credential expiry clears protected state. The estimated occupancy and advisory come from the same aggregate endpoint as UG Live, with the remote response shape. [Android transport](../flutter_monitor/lib/monitor_api.dart) · [Android lifecycle](../flutter_monitor/lib/main.dart) · [Design tokens](../flutter_monitor/lib/monitor_theme.dart)
 
 ```mermaid
 sequenceDiagram

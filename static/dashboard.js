@@ -5,12 +5,12 @@ const timeZone = "Asia/Manila";
 const dateTime = new Intl.DateTimeFormat("en-PH", {
   timeZone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
-const timeOnly = new Intl.DateTimeFormat("en-PH", {timeZone, timeStyle: "medium"});
-const fmt = value => value ? dateTime.format(new Date(value)) : "—";
+const fmt = value => value ? dateTime.format(new Date(value)) : "Not recorded";
 const groups = {
-  live: {label: "Transactions", interval: 3000, run: refreshLive},
-  facility: {label: "Facility", interval: 15000, run: refreshFacility},
+  live: {label: "Visits", interval: 3000, run: refreshLive},
+  facility: {label: "Gym data", interval: 15000, run: refreshFacility},
   history: {label: "History", interval: 60000, run: refreshHistory},
+  attendance: {label: "Attendance", interval: 300000, run: refreshAttendance},
 };
 const historyBuckets = {1: 1, 6: 5, 24: 15, 168: 60};
 const requests = new Set();
@@ -19,8 +19,50 @@ let csrfToken = null;
 let sessionGeneration = 0;
 let activeView = "monitor";
 let historyData = null;
-let sampleTime = null;
+let historyState = "waiting";
+let environmentSample = null;
+let environmentReceivedAt = 0;
+let sampleRefreshFailed = false;
+let crowdLevel = null;
+let liveDevices = [];
+let attendanceAsOf = null;
 let bandsDirty = false;
+
+function ageLabel(value) {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (!Number.isFinite(seconds)) return "Update time unavailable";
+  if (seconds < 10) return "just now";
+  if (seconds < 60) return `${seconds} sec ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hr ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
+
+function setMetric(id, value, missingText) {
+  const element = $(id);
+  element.textContent = value ?? missingText;
+  element.dataset.missing = String(value == null);
+}
+
+function resetMetrics() {
+  crowdLevel = environmentSample = null;
+  liveDevices = [];
+  sampleRefreshFailed = false;
+  setMetric("occupancy", null, "Checking count");
+  setMetric("tempC", null, "Checking sensor");
+  setMetric("humidity", null, "Checking sensor");
+  $("occupancyContext").textContent = "People checked in";
+  $("crowd").textContent = "Checking level";
+  $("crowd").className = "badge";
+  $("crowdRetained").hidden = true;
+  $("crowdInsight").textContent = "";
+  renderFeedSummary("environmentInsight", "");
+  $("tempF").textContent = "";
+  $("readingAt").textContent = "";
+  $("readingAt").removeAttribute("title");
+  $("readingAt").classList.remove("stale-reading");
+  for (const indicator of document.querySelectorAll(".conditions-card .reading-stale")) indicator.hidden = true;
+}
 
 function renderRows(id, rows, emptyMessage = "No records") {
   const body = $(id);
@@ -54,6 +96,12 @@ function badge(status, label = status) {
   if (/^[A-Z_]+$/.test(status)) element.classList.add(status);
   element.textContent = label;
   return element;
+}
+
+function renderFeedSummary(id, label, tone = "neutral") {
+  const summary = $(id);
+  if (summary.textContent !== label) summary.textContent = label;
+  summary.dataset.tone = tone;
 }
 
 async function api(path, options = {}) {
@@ -90,6 +138,7 @@ async function api(path, options = {}) {
 }
 
 function showLogin(message = "") {
+  const hadSession = Boolean(staffUser);
   if (staffUser) {
     sessionGeneration++;
     for (const controller of requests) controller.abort();
@@ -100,20 +149,35 @@ function showLogin(message = "") {
     }
     for (const table of ["membersBody", "tempCardsBody", "walkinsBody", "occupantsBody",
                          "activityBody", "nodesBody", "alertBody"]) $(table).replaceChildren();
-    for (const id of ["checkoutNotice", "alertStatus", "bandStatus", "memberNotice", "tempNotice",
-                      "walkinNotice", "sessionNotice", "reasonHelp", "cardHelp", "memberListStatus",
+    for (const id of ["checkoutNotice", "alertStatus", "deviceStatusNote", "bandStatus", "memberNotice", "tempNotice",
+                      "walkinNotice", "sessionNotice", "reasonHelp", "cardHelp", "inactivateHelp", "memberListStatus",
                       "walkinListStatus"]) $(id).textContent = "";
-    for (const id of ["cardDialog", "reasonDialog"]) $(id).close();
+    for (const id of ["cardDialog", "reasonDialog", "inactivateDialog"]) $(id).close();
     for (const id of ["memberSearch", "memberForm", "tempForm", "walkinForm", "cardForm", "reasonForm",
                       "bandForm"]) $(id).reset();
     $("memberForm").classList.add("hidden");
     $("memberFormTitle").textContent = "";
     $("wUid").replaceChildren();
-    editingMember = assigningMember = reasonOperation = null;
+    editingMember = assigningMember = memberFormTrigger = reasonOperation = null;
     bandsDirty = false;
     memberSearchVersion++;
     walkinListVersion++;
-    historyData = sampleTime = null;
+    historyData = attendanceAsOf = null;
+    historyState = "waiting";
+    $("historyTable").open = false;
+    renderHistory();
+    $("historyFreshness").textContent = "";
+    $("attendanceData").hidden = true;
+    $("attendanceDays").replaceChildren();
+    for (const id of ["attendanceSummary", "attendanceBreakdown", "attendancePeak", "attendanceToday"]) {
+      $(id).replaceChildren();
+    }
+    $("attendanceNote").textContent = "Checking recorded check-ins";
+    resetMetrics();
+    renderFeedSummary("deviceSummary", "Checking devices");
+    renderFeedSummary("alertSummary", "Checking alerts");
+    $("thresholds").replaceChildren();
+    delete $("thresholds").dataset.bands;
   }
   staffUser = null;
   csrfToken = null;
@@ -121,27 +185,28 @@ function showLogin(message = "") {
   $("password").value = "";
   $("app").classList.add("hidden");
   $("loginBox").classList.remove("hidden");
-  $("logoutBtn").classList.add("hidden");
+  $("accountBar").classList.add("hidden");
+  $("skipDashboard").classList.add("hidden");
   $("loginError").textContent = message;
+  if (hadSession) $("username").focus();
 }
 
 function showApp(user, token) {
   sessionGeneration++;
   staffUser = user;
   csrfToken = token;
-  $("bands").classList.toggle("hidden", user.role === "STAFF");
+  const canSetBands = ["ADMIN", "MANAGEMENT"].includes(user.role);
+  $("bands").classList.toggle("hidden", !canSetBands);
+  $("settingsNav").classList.toggle("hidden", !canSetBands);
   $("loginBox").classList.add("hidden");
   $("app").classList.remove("hidden");
-  $("logoutBtn").classList.remove("hidden");
+  $("accountBar").classList.remove("hidden");
+  $("skipDashboard").classList.remove("hidden");
   $("password").value = "";
-  $("who").textContent = user.full_name + " · " + user.role;
-  for (const id of ["occupancy", "tempC", "humidity", "crowd"]) $(id).textContent = "—";
-  $("crowd").className = "badge";
-  $("tempF").textContent = "";
-  $("thresholds").textContent = "";
-  $("historyNote").textContent = "Waiting for history";
-  $("readingAt").classList.remove("stale-reading");
-  $("readingAt").textContent = "Waiting for a sensor reading";
+  const roleLabels = {ADMIN: "Administrator", MANAGEMENT: "Management", STAFF: "Staff"};
+  $("who").textContent = user.full_name + " · " + (roleLabels[user.role] ?? "Staff");
+  resetMetrics();
+  $("historyNote").textContent = "Checking recorded samples";
   for (const id of ["occupantsBody", "activityBody", "nodesBody", "alertBody"]) renderRows(id, [], "Loading…");
   selectView("monitor");
 }
@@ -155,6 +220,7 @@ $("loginForm").onsubmit = async event => {
       method: "POST", body: JSON.stringify({username: $("username").value, password: $("password").value}),
     });
     showApp(response.user, response.csrf_token);
+    $("monitorHeading").focus();
   } catch (error) {
     $("loginError").textContent = error.message;
     $("password").select();
@@ -168,7 +234,6 @@ $("logoutBtn").onclick = async () => {
   try {
     await api("/api/auth/logout", {method: "POST"});
     showLogin();
-    $("username").focus();
   } catch (error) {
     $("sessionNotice").textContent = error.message;
   } finally {
@@ -178,7 +243,7 @@ $("logoutBtn").onclick = async () => {
 
 function selectView(view) {
   activeView = view;
-  for (const button of document.querySelectorAll("nav button")) {
+  for (const button of $("staffNav").querySelectorAll("button[data-view]")) {
     const selected = button.dataset.view === view;
     button.classList.toggle("active", selected);
     button.setAttribute("aria-pressed", String(selected));
@@ -193,29 +258,134 @@ function selectView(view) {
   } else {
     loadWalkins();
   }
+  renderConsoleStatus();
 }
-for (const button of document.querySelectorAll("nav button")) {
-  button.onclick = () => selectView(button.dataset.view);
+for (const button of $("staffNav").querySelectorAll("button[data-view]")) {
+  button.onclick = () => {
+    selectView(button.dataset.view);
+    $(button.dataset.view).querySelector("h1").focus();
+  };
 }
+$("settingsNav").onclick = event => {
+  event.preventDefault();
+  if ($("bands").classList.contains("hidden")) return;
+  selectView("monitor");
+  $("bandsHeading").focus();
+};
 
 function canPoll() {
   return staffUser && activeView === "monitor" && !document.hidden;
 }
 
+function renderConsoleStatus() {
+  const feeds = Object.values(groups);
+  const failed = feeds.filter(group => group.failed);
+  let state = "waiting";
+  let label = "Connecting to gym data";
+  if (!canPoll()) {
+    label = "Monitoring paused";
+  } else if (failed.some(group => !group.lastSuccess)) {
+    state = "offline";
+    label = "Some updates unavailable";
+  } else if (failed.length) {
+    state = "stale";
+    label = "Showing last reported data";
+  } else if (feeds.every(group => group.lastSuccess)) {
+    state = "fresh";
+    label = "Gym data up to date";
+  }
+  const status = $("consoleStatus");
+  status.dataset.state = state;
+  if (status.textContent !== label) status.textContent = label;
+}
+
 function renderSync() {
+  renderConsoleStatus();
   $("sync").replaceChildren(...Object.values(groups).map(group => {
     const item = document.createElement("li");
-    const stamp = group.lastSuccess ? timeOnly.format(group.lastSuccess) + " PHT" : "";
+    const stamp = group.lastSuccess ? ageLabel(group.lastSuccess) : "";
+    if (group.lastSuccess) item.title = fmt(group.lastSuccess) + " PHT";
     item.classList.toggle("unavailable", Boolean(group.failed));
     item.textContent = group.label + " · " + (
-      group.failed ? stamp ? "Stale since " + stamp : "Unavailable" : stamp ? "Updated " + stamp : "Waiting"
+      group.failed ? stamp ? "Last reported " + stamp : "Unavailable" : stamp ? "Updated " + stamp : "Checking"
     );
     return item;
   }));
-  if (sampleTime) {
-    const stale = Date.now() - Date.parse(sampleTime) > 60_000;
-    $("readingAt").classList.toggle("stale-reading", stale);
-    $("readingAt").textContent = (stale ? "Stale sample · " : "Sample · ") + fmt(sampleTime) + " PHT";
+  const liveRetained = groups.live.failed && Boolean(groups.live.lastSuccess);
+  const readers = liveDevices.filter(node => (node.node_type ?? node.node_code?.split("-")[0]) === "RFID" &&
+    node.node_status !== "DISABLED");
+  const readersReporting = readers.length > 0 && readers.every(node => node.node_status === "ONLINE");
+  const countUnconfirmed = crowdLevel !== null && !readersReporting;
+  $("occupancyContext").textContent = liveRetained ? "Last reported count"
+    : countUnconfirmed ? "Recorded count · May be incomplete" : "People checked in";
+  $("crowdRetained").hidden = !liveRetained;
+  if (groups.live.failed && !groups.live.lastSuccess) {
+    setMetric("occupancy", null, "Count unavailable");
+    $("crowd").textContent = "Level unavailable";
+  }
+  const crowdAdvice = countUnconfirmed
+    ? "Card reader reporting is unconfirmed. Verify recent check-ins and the floor before guiding arrivals."
+    : liveRetained ? "Confirm recent visits before using the last reported count to guide arrivals."
+    : crowdLevel === "HIGH" ? "Check the gym floor and direct arrivals to available workout areas."
+    : crowdLevel === "MODERATE" ? "Check equipment availability in the busiest areas."
+    : "";
+  renderFeedSummary("crowdInsight", crowdAdvice, countUnconfirmed || liveRetained ? "warning" : "neutral");
+  const sampleTime = environmentSample?.recorded_at;
+  const time = Date.parse(sampleTime);
+  const reportedAge = environmentSample?.sample_age_seconds;
+  const seconds = Number.isFinite(reportedAge) && reportedAge >= 0
+    ? reportedAge + (performance.now() - environmentReceivedAt) / 1000 : (Date.now() - time) / 1000;
+  const hasAge = Number.isFinite(seconds) && seconds >= 0;
+  const stale = hasAge && seconds >= 60;
+  const sensorReporting = liveDevices.some(node => node.node_code === "COMFORT-01" && node.node_status === "ONLINE");
+  const current = !sampleRefreshFailed && sensorReporting && hasAge && !stale;
+  const unconfirmed = Boolean(environmentSample && !current);
+  $("readingAt").classList.toggle("stale-reading", unconfirmed);
+  for (const indicator of document.querySelectorAll(".conditions-card .reading-stale")) {
+    indicator.hidden = !unconfirmed;
+    indicator.textContent = sampleRefreshFailed ? "Last reported" : stale ? "Stale" : "Unconfirmed";
+  }
+  if (hasAge) {
+    const label = stale && !sampleRefreshFailed ? "Stale sample" : current ? "Sample" : "Last reported sample";
+    $("readingAt").textContent = `${label} · ${ageLabel(Date.now() - seconds * 1000)}`;
+  } else {
+    $("readingAt").textContent = environmentSample ? "Reading time unavailable" : "";
+  }
+  if (Number.isFinite(time)) {
+    $("readingAt").title = fmt(sampleTime) + " PHT";
+  } else {
+    $("readingAt").removeAttribute("title");
+  }
+  renderEnvironmentInsight(current, sensorReporting);
+  for (const timestamp of $("nodesBody").querySelectorAll("time")) timestamp.textContent = ageLabel(timestamp.dateTime);
+  const freshness = $("readingAt").textContent;
+  if ($("historyFreshness").textContent !== freshness) $("historyFreshness").textContent = freshness;
+  $("historyFreshness").classList.toggle("stale-reading", unconfirmed);
+}
+
+function renderEnvironmentInsight(current, sensorReporting) {
+  if (!environmentSample) {
+    renderFeedSummary("environmentInsight", "");
+  } else if (!current) {
+    const advice = sensorReporting ? "Confirm a fresh sensor sample before acting on these readings."
+      : "Check Environment Sensor reporting and confirm a fresh sample before acting.";
+    renderFeedSummary("environmentInsight", `Current conditions unconfirmed. ${advice}`, "warning");
+  } else {
+    const thresholds = environmentSample.advisory_thresholds;
+    const metrics = [
+      ["Temperature", environmentSample.temperature_c, thresholds?.temperature_c, " °C"],
+      ["Humidity", environmentSample.humidity, thresholds?.humidity_percent, "% RH"],
+    ].filter(([, , limit]) => Number.isFinite(limit));
+    const reached = metrics.filter(([, value, limit]) => value >= limit);
+    if (reached.length) {
+      const alerts = reached.map(([label, , limit, unit]) => `${label} is at or above the ${limit}${unit} advisory.`);
+      renderFeedSummary("environmentInsight", alerts.join(" ") + " Check ventilation and verify the next reading.", "warning");
+    } else if (metrics.length) {
+      const limits = metrics.map(([label, , limit, unit]) => `${label.toLowerCase()} ${limit}${unit}`);
+      renderFeedSummary("environmentInsight", `Below advisory settings for ${limits.join(" and ")}.`);
+    } else {
+      renderFeedSummary("environmentInsight", "Advisory settings unavailable.");
+    }
   }
 }
 
@@ -274,18 +444,42 @@ function correctionButton(visit) {
   return button;
 }
 
+function renderCrowdBands({low_max: low, moderate_max: moderate}, status) {
+  const scale = $("thresholds");
+  const signature = `${low}/${moderate}/${status}`;
+  if (scale.dataset.bands === signature) return;
+  const bands = [
+    ["LOW", "Low", `≤ ${low}`],
+    ["MODERATE", "Moderate", `${low + 1}–${moderate}`],
+    ["HIGH", "High", `≥ ${moderate + 1}`],
+  ];
+  scale.replaceChildren(...bands.map(([name, label, range]) => {
+    const band = document.createElement("li");
+    band.className = "crowd-band " + name;
+    if (name === status) band.setAttribute("aria-current", "true");
+    const title = document.createElement("span");
+    title.textContent = label;
+    const threshold = document.createElement("strong");
+    threshold.textContent = range;
+    band.append(title, " ", threshold);
+    return band;
+  }));
+  scale.dataset.bands = signature;
+}
+
 async function refreshLive(current) {
   const snapshot = await api("/api/dashboard/live");
   if (!current()) return;
-  $("occupancy").textContent = snapshot.occupancy;
+  setMetric("occupancy", snapshot.occupancy, "Count unavailable");
   $("crowd").replaceWith(Object.assign(badge(snapshot.crowd_status), {id: "crowd"}));
-  $("thresholds").textContent = "Low ≤ " + snapshot.thresholds.low_max + " · Moderate ≤ " + snapshot.thresholds.moderate_max;
+  crowdLevel = snapshot.crowd_status;
+  renderCrowdBands(snapshot.thresholds, snapshot.crowd_status);
   renderRows("occupantsBody", snapshot.occupants.map(visit => [
     visit.name, visit.type === "WALK_IN" ? "Walk-in" : "Member", fmt(visit.check_in_at), correctionButton(visit)
   ]), "No one is currently checked in.");
   renderRows("activityBody", snapshot.activity.map(event => [
     badge(event.result, event.result.replaceAll("_", " ")), event.message, fmt(event.scanned_at)
-  ]), "No RFID activity recorded.");
+  ]), "No card reader activity recorded.");
   if (!bandsDirty) {
     $("bandLow").value = snapshot.thresholds.low_max;
     $("bandMed").value = snapshot.thresholds.moderate_max;
@@ -308,137 +502,380 @@ function alertAction(notice) {
   return button;
 }
 
+const deviceNames = new Map([
+  ["RFID", "Membership Card Reader"], ["RFID-01", "Membership Card Reader"],
+  ["COMFORT", "Environment Sensor"], ["COMFORT-01", "Environment Sensor"],
+]);
+
+function deviceIdentity(node) {
+  const identity = document.createElement("div");
+  const label = document.createElement("strong");
+  const code = document.createElement("small");
+  const location = document.createElement("small");
+  label.textContent = deviceNames.get(node.node_type) ?? deviceNames.get(node.node_code) ?? "Gym device";
+  code.textContent = node.node_code;
+  code.className = "device-code";
+  location.className = "device-location";
+  location.textContent = node.location || "Location not set";
+  identity.append(label, code, location);
+  return identity;
+}
+
+function lastDeviceUpdate(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "No update received";
+  const timestamp = document.createElement("time");
+  timestamp.dateTime = value;
+  timestamp.title = fmt(value) + " PHT";
+  timestamp.textContent = ageLabel(value);
+  return timestamp;
+}
+
 async function refreshFacility(current) {
   const paths = ["/api/comfort/latest", "/api/nodes", "/api/alerts"];
   const results = await Promise.allSettled(paths.map(path => api(path)));
   if (!current()) return;
   const [comfort, devices, notices] = results.map(result => result.status === "fulfilled" ? result.value : null);
+  sampleRefreshFailed = !comfort;
   if (comfort) {
     const available = comfort.reading !== null;
-    $("tempC").textContent = available ? comfort.temperature_c.toFixed(1) + " °C" : "—";
-    $("tempF").textContent = available ? comfort.temperature_f.toFixed(1) + " °F" : "No reading yet";
-    $("humidity").textContent = available ? comfort.humidity.toFixed(1) + " %" : "—";
-    sampleTime = comfort.recorded_at || null;
-    if (!sampleTime) {
-      $("readingAt").textContent = "No sensor sample";
-      $("readingAt").classList.remove("stale-reading");
-    }
-  } else if (!sampleTime) {
-    $("readingAt").textContent = "Sensor data unavailable";
+    environmentSample = available ? comfort : null;
+    environmentReceivedAt = performance.now();
+    setMetric("tempC", available ? comfort.temperature_c.toFixed(1) + " °C" : null, "No reading yet");
+    $("tempF").textContent = available ? comfort.temperature_f.toFixed(1) + " °F" : "";
+    setMetric("humidity", available ? comfort.humidity.toFixed(1) + " %" : null, "No reading yet");
+    if (!comfort.recorded_at) $("readingAt").textContent = "";
+  } else if (!environmentSample) {
+    setMetric("tempC", null, "Reading unavailable");
+    setMetric("humidity", null, "Reading unavailable");
   }
+  liveDevices = devices?.nodes ?? [];
   if (devices) {
+    const active = devices.nodes.filter(node => node.node_status !== "DISABLED");
+    const online = active.filter(node => node.node_status === "ONLINE").length;
+    renderFeedSummary("deviceSummary", active.length ? `${online} of ${active.length} online` : "No active devices",
+      active.length ? (online === active.length ? "healthy" : "warning") : "neutral");
+    const notes = [];
+    if (active.some(node => node.node_status === "STALE")) notes.push("Stale devices have delayed updates.");
+    if (active.some(node => node.node_status === "OFFLINE")) notes.push("Offline devices have stopped reporting.");
+    if (active.some(node => node.node_status === "UNKNOWN")) notes.push("Devices with unknown status have no recorded contact.");
+    if (notes.length) notes.push("Check power and Wi-Fi at the affected device.");
+    renderFeedSummary("deviceStatusNote", notes.join(" "), notes.length ? "warning" : "neutral");
     renderRows("nodesBody", devices.nodes.map(node => [
-      node.node_code, node.location, badge(node.node_status), fmt(node.last_seen_at)
+      deviceIdentity(node), node.location || "Location not set", badge(node.node_status), lastDeviceUpdate(node.last_seen_at)
     ]), "No devices configured.");
-  } else if ($("nodesBody").querySelector(".empty-row")) {
-    renderRows("nodesBody", [], "Device status unavailable.");
+  } else {
+    renderFeedSummary("deviceSummary", "Unavailable", "warning");
+    if ($("nodesBody").querySelector(".empty-row")) renderRows("nodesBody", [], "Device status unavailable.");
+    else renderFeedSummary("deviceStatusNote", "Showing last reported device status. Retry before relying on these states.", "warning");
   }
   if (notices) {
-    $("alertStatus").textContent = notices.alerts.length ? notices.alerts.length + " awaiting review" : "";
+    const count = notices.alerts.length;
+    const critical = notices.alerts.filter(notice => notice.severity === "CRITICAL").length;
+    const total = count === 100 ? "100+" : count;
+    const label = count ? `${total} open${critical ? ` · ${critical} critical` : ""}` : "No open alerts";
+    renderFeedSummary("alertSummary", label, critical ? "critical" : count ? "warning" : "healthy");
+    $("alertStatus").textContent = count ? `${total} awaiting review. Compare environmental alerts with the latest sample.` : "";
     renderRows("alertBody", notices.alerts.map(notice => {
       const message = document.createElement("span");
       message.append(badge(notice.severity), document.createTextNode(" " + notice.message));
       return [fmt(notice.created_at), message, alertAction(notice)];
     }), "No open alerts.");
   } else {
+    renderFeedSummary("alertSummary", "Unavailable", "warning");
     $("alertStatus").textContent = "Could not refresh alerts.";
   }
   if (results.some(result => result.status === "rejected")) throw new Error("Facility refresh incomplete");
 }
 
+function attendanceBreakdown(days) {
+  if (!days.every(day => Number.isSafeInteger(day.member_check_ins) && Number.isSafeInteger(day.walkin_check_ins))) {
+    return "Member and walk-in counts unavailable";
+  }
+  const members = days.reduce((sum, day) => sum + day.member_check_ins, 0);
+  const walkins = days.reduce((sum, day) => sum + day.walkin_check_ins, 0);
+  return `${members} member · ${walkins} walk-in`;
+}
+
+async function refreshAttendance(current) {
+  try {
+    const {days, as_of: asOf} = await api("/api/dashboard/attendance");
+    if (!current()) return;
+    const completed = days.filter(day => day.complete);
+    const today = days.find(day => !day.complete);
+    if (!completed.length || !today || !Number.isFinite(Date.parse(asOf))) throw new Error("Incomplete attendance summary");
+    const total = completed.reduce((sum, day) => sum + day.check_ins, 0);
+    const peak = Math.max(...completed.map(day => day.check_ins));
+    const peakDays = completed.filter(day => day.check_ins === peak);
+    $("attendanceSummary").textContent = `${total} check-ins across ${completed.length} completed days` +
+      ` · ${(total / completed.length).toFixed(1)} per day`;
+    $("attendanceBreakdown").textContent = attendanceBreakdown(completed);
+    $("attendancePeak").textContent = `Highest recorded completed day ${peak}` + (peak === 0 ? ""
+      : peakDays.length === 1 ? ` · ${historyDay.format(new Date(peakDays[0].date))}` : ` · ${peakDays.length} days tied`);
+    $("attendanceDays").replaceChildren(...completed.map(day => {
+      const cell = document.createElement("li");
+      const date = document.createElement("time");
+      const count = document.createElement("strong");
+      const track = document.createElement("div");
+      const bar = document.createElement("span");
+      date.dateTime = day.date;
+      date.textContent = historyDay.format(new Date(day.date));
+      count.textContent = day.check_ins;
+      track.className = "attendance-bar";
+      track.setAttribute("aria-hidden", "true");
+      bar.style.inlineSize = `${peak > 0 ? day.check_ins / peak * 100 : 0}%`;
+      track.append(bar);
+      cell.append(date, count, track);
+      return cell;
+    }));
+    const partialTitle = document.createElement("span");
+    partialTitle.textContent = `Today so far · ${historyDay.format(new Date(today.date))}`;
+    const partialCount = document.createElement("strong");
+    partialCount.textContent = `${today.check_ins} check-ins`;
+    $("attendanceToday").replaceChildren(partialTitle, partialCount, attendanceBreakdown([today]));
+    attendanceAsOf = asOf;
+    $("attendanceNote").textContent = `Recorded check-ins · Philippine time · Updated ${fmt(asOf)} PHT`;
+    $("attendanceData").hidden = false;
+  } catch (error) {
+    if (current()) {
+      $("attendanceNote").textContent = attendanceAsOf
+        ? `Attendance could not refresh. Showing records as of ${fmt(attendanceAsOf)} PHT.`
+        : "Recorded attendance unavailable.";
+    }
+    throw error;
+  }
+}
+
 async function refreshHistory(current) {
   const hours = Number($("historyRange").value);
   const bucket = historyBuckets[hours];
+  const requestedAt = Date.now();
   try {
     const result = await api("/api/comfort/history?hours=" + hours + "&limit=200&bucket_minutes=" + bucket);
     if (!current()) return;
-    historyData = {rows: result.readings, hours, bucket, receivedAt: Date.now()};
-    drawCharts();
-    $("historyNote").textContent = result.readings.length
-      ? bucket + "-minute averages · Philippine time · Gaps indicate intervals without samples"
-      : "No sensor samples in this time range.";
+    const rows = result.readings
+      .map(row => ({...row, time: Date.parse(row.recorded_at)}))
+      .filter(row => Number.isFinite(row.time) && Number.isFinite(row.temperature_c) && Number.isFinite(row.humidity))
+      .sort((first, second) => first.time - second.time);
+    const interval = bucket * 60_000;
+    const serverStart = Date.parse(result.window?.start);
+    const serverEnd = Date.parse(result.window?.end);
+    const hasServerWindow = Number.isFinite(serverStart) && Number.isFinite(serverEnd) && serverEnd > serverStart;
+    const end = hasServerWindow ? serverEnd : Math.max(requestedAt, rows.at(-1)?.time ?? requestedAt);
+    const windowStart = hasServerWindow ? serverStart : end - hours * 3_600_000;
+    const firstBucket = Math.floor(windowStart / interval) * interval;
+    const start = Math.min(firstBucket, rows[0]?.time ?? firstBucket);
+    const expected = hasServerWindow ? Math.ceil((end - start) / interval) : Math.floor((end - start) / interval) + 1;
+    historyData = {
+      rows, hours, bucket, interval, start, end, windowStart, expected: Math.max(expected, rows.length),
+      hasServerWindow,
+      thresholds: result.advisory_thresholds, truncated: result.window?.truncated === true,
+    };
+    historyState = rows.length ? "ready" : "empty";
+    renderHistory();
   } catch (error) {
-    if (current()) $("historyNote").textContent = historyData ? "History could not refresh. Showing the last received range." : error.message;
+    if (current()) {
+      historyState = historyData ? "stale" : "failed";
+      renderHistory();
+    }
     throw error;
   }
 }
 $("historyRange").onchange = () => {
   historyData = null;
-  drawCharts();
-  $("historyNote").textContent = "Loading history…";
+  historyState = "loading";
+  renderHistory();
   refreshGroup("history", true);
 };
 
-function drawCharts() {
-  drawChart($("temperatureChart"), "temperature_c", "°C", "temperatureSummary");
-  drawChart($("humidityChart"), "humidity", "%", "humiditySummary");
+function renderHistory() {
+  const rows = historyData?.rows ?? [];
+  const note = $("historyNote");
+  const historyMessages = {
+    waiting: "Checking recorded samples",
+    loading: "Loading history…",
+    empty: "No sensor samples in this time range.",
+    failed: "Could not load history. Refresh data to retry.",
+  };
+  const received = rows.length ? historyData.bucket + "-minute averages · Philippine time" : "No sensor samples in this time range.";
+  const message = historyState === "stale" ? "History could not refresh. Last received range · " + received : historyMessages[historyState] ?? received;
+  if (note.textContent !== message) note.textContent = message;
+  $("historyPlots").hidden = rows.length === 0;
+  $("historyTable").hidden = rows.length === 0;
+  const coverage = $("historyCoverage");
+  coverage.hidden = !historyData;
+  if (historyData) {
+    const missing = historyData.expected - rows.length;
+    const observed = rows.length + " observed " + (rows.length === 1 ? "interval" : "intervals");
+    const samples = rows.every(row => Number.isSafeInteger(row.sample_count) && row.sample_count > 0)
+      ? ` · ${rows.reduce((total, row) => total + row.sample_count, 0)} recorded samples` : "";
+    const percentage = (rows.length / historyData.expected * 100).toFixed(1);
+    const basis = historyData.hasServerWindow ? "observed interval coverage" : "estimated interval coverage";
+    coverage.textContent = historyData.truncated
+      ? `${observed} shown · Older intervals omitted by the response limit${samples}`
+      : `${percentage}% ${basis} · ${observed} of ${historyData.expected}${missing ? ` · ${missing} without samples` : ""}${samples}`;
+  } else {
+    coverage.textContent = "";
+  }
+  if (!rows.length) {
+    $("historyTable").open = false;
+  }
+  renderRows("historyRows", rows.slice().reverse().map(row => [
+    fmt(row.recorded_at), row.temperature_c.toFixed(2), row.humidity.toFixed(2), row.sample_count ?? "Unavailable"
+  ]));
+  renderHistoryStats("temperature_c", "°C", "temperatureSummary", "temperatureReference");
+  renderHistoryStats("humidity", "%", "humiditySummary", "humidityReference");
+  drawCharts();
 }
 
-function drawChart(canvas, field, unit, summaryId) {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  if (!width || !height) return;
-  const scale = window.devicePixelRatio || 1;
-  canvas.width = width * scale;
-  canvas.height = height * scale;
-  const context = canvas.getContext("2d");
-  context.scale(scale, scale);
-  context.font = "11px system-ui";
-  const rows = historyData?.rows || [];
-  const data = rows.filter(row => Number.isFinite(row[field]) && Number.isFinite(Date.parse(row.recorded_at)))
-    .map(row => ({time: Date.parse(row.recorded_at), value: row[field]}));
-  $(summaryId).textContent = "";
-  if (!data.length) {
-    context.fillStyle = "#52665e";
-    context.fillText(historyData ? "No readings" : "Waiting for readings", 8, 27);
+function referenceValue(field) {
+  return historyData?.thresholds?.[field === "humidity" ? "humidity_percent" : field];
+}
+
+function plottedReference(field) {
+  const limit = referenceValue(field);
+  const [low, high] = field === "humidity" ? [0, 100] : [-20, 80];
+  return Number.isFinite(limit) && limit >= low && limit <= high ? limit : null;
+}
+
+function intervalLabel(count) {
+  return `${count} ${count === 1 ? "interval" : "intervals"}`;
+}
+
+function renderHistoryStats(field, unit, summaryId, referenceId) {
+  const rows = historyData?.rows ?? [];
+  const reference = $(referenceId);
+  const limit = referenceValue(field);
+  const label = historyState === "stale" ? "Advisory at last update" : "Current advisory";
+  reference.textContent = Number.isFinite(limit)
+    ? `${label} ${limit} ${unit}${plottedReference(field) === null ? " · Outside chart scale" : ""}`
+    : "Advisory setting unavailable";
+  reference.dataset.plotted = String(plottedReference(field) !== null);
+  if (!rows.length) {
+    $(summaryId).textContent = "";
     return;
   }
-  const values = data.map(point => point.value);
+  const values = rows.map(row => row[field]);
   const low = Math.min(...values), high = Math.max(...values);
-  const floor = field === "humidity" ? 0 : Math.floor((low - 1) / 5) * 5;
-  const ceil = field === "humidity" ? 100 : Math.ceil((high + 1) / 5) * 5;
-  const left = 42, right = width - 12, top = 15, bottom = height - 28;
-  const end = Math.max(historyData.receivedAt, data.at(-1).time);
-  const start = Math.min(data[0].time, end - historyData.hours * 3_600_000);
+  const range = low === high ? low.toFixed(1) : low.toFixed(1) + "–" + high.toFixed(1);
+  const weighted = rows.every(row => Number.isSafeInteger(row.sample_count) && row.sample_count > 0);
+  const weight = row => weighted ? row.sample_count : 1;
+  const mean = points => points.reduce((total, row) => total + row[field] * weight(row), 0) /
+    points.reduce((total, row) => total + weight(row), 0);
+  const midpoint = (historyData.windowStart + historyData.end) / 2;
+  const earlier = rows.filter(row => row.time < midpoint);
+  const later = rows.filter(row => row.time >= midpoint);
+  const comparison = historyData.truncated ? "Comparison unavailable for a limited response."
+    : earlier.length && later.length
+    ? `Earlier half ${mean(earlier).toFixed(1)} ${unit} (${intervalLabel(earlier.length)}) · ` +
+      `Later half ${mean(later).toFixed(1)} ${unit} (${intervalLabel(later.length)})`
+    : "Comparison needs available intervals in both halves.";
+  const basis = weighted ? "Recorded sample mean" : "Mean of observed intervals";
+  const statistics = document.createElement("dl");
+  for (const [label, value] of [
+    ["Latest interval", `${values.at(-1).toFixed(1)} ${unit}`],
+    ["Range of interval averages", `${range} ${unit}`],
+    [basis, `${mean(rows).toFixed(1)} ${unit}`],
+  ]) {
+    const entry = document.createElement("div");
+    const term = document.createElement("dt");
+    const description = document.createElement("dd");
+    term.textContent = label;
+    description.textContent = value;
+    entry.append(term, description);
+    statistics.append(entry);
+  }
+  const comparisonNote = document.createElement("p");
+  comparisonNote.className = "history-comparison muted";
+  comparisonNote.textContent = comparison;
+  $(summaryId).replaceChildren(statistics, comparisonNote);
+}
+
+const historyClock = new Intl.DateTimeFormat("en-PH", {
+  timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const historyDay = new Intl.DateTimeFormat("en-PH", {timeZone, month: "short", day: "numeric"});
+
+function drawCharts() {
+  drawChart($("temperatureChart"), "temperature_c", "°C", "--ug-temperature");
+  drawChart($("humidityChart"), "humidity", "%", "--ug-humidity");
+}
+
+function drawChart(canvas, field, unit, seriesColor) {
+  const data = historyData?.rows ?? [];
+  const values = data.map(point => point[field]);
+  const limit = plottedReference(field);
+  if (limit !== null) values.push(limit);
+  const low = Math.min(...values), high = Math.max(...values);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (width < 88 || height < 88) return;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const context = canvas.getContext("2d");
+  if (!context || !data.length) return;
+  context.scale(scale, scale);
+  const colors = getComputedStyle(canvas);
+  const fontSize = Math.max(12, Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75);
+  context.font = fontSize + "px " + (colors.getPropertyValue("--ug-font-body").trim() || "system-ui");
+  context.fillStyle = colors.getPropertyValue("--ug-chart-axis").trim();
+  context.strokeStyle = colors.getPropertyValue("--ug-chart-grid").trim();
+  const relative = field === "humidity";
+  const step = relative ? 25 : [1, 2, 5, 10, 20, 25, 50].find(value => value >= (high - low + 2) / 4);
+  const floor = relative ? 0 : Math.floor((low - 1) / step) * step;
+  const ceil = relative ? 100 : Math.ceil((high + 1) / step) * step;
+  // Reserve the same gutter so the two plots share matching time ticks.
+  const labelWidth = context.measureText("100°C").width;
+  const {start, end, hours, interval} = historyData;
+  const days = hours > 6;
+  const left = Math.ceil(labelWidth + 9), right = width - 6;
+  const top = fontSize + 2, bottom = height - (days ? fontSize * 3 + 4 : fontSize + 12);
   const x = time => left + (time - start) / Math.max(1, end - start) * (right - left);
   const y = value => bottom - (value - floor) / (ceil - floor) * (bottom - top);
-  for (const value of [floor, (floor + ceil) / 2, ceil]) {
-    context.fillStyle = "#52665e";
-    context.fillText(value + unit, 0, y(value) + 4);
-    context.strokeStyle = "#d5e0d8";
+  context.textAlign = "right";
+  for (let value = floor; value <= ceil; value += step) {
+    context.fillText(value + unit, left - 8, y(value) + fontSize / 3);
     context.beginPath();
     context.moveTo(left, y(value));
     context.lineTo(right, y(value));
     context.stroke();
   }
-  const formatter = new Intl.DateTimeFormat("en-PH", historyData.hours > 6
-    ? {timeZone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}
-    : {timeZone, hour: "2-digit", minute: "2-digit"});
-  context.fillText(formatter.format(new Date(start)), left, height - 6);
-  context.textAlign = "right";
-  context.fillText(formatter.format(new Date(end)), right, height - 6);
-  context.strokeStyle = context.fillStyle = field === "humidity" ? "#1c6780" : "#126c54";
+  const tickIntervals = Math.max(1, Math.min(5, Math.floor((right - left) / (fontSize * 8))));
+  for (let tick = 0; tick <= tickIntervals; tick++) {
+    const time = start + (end - start) * tick / tickIntervals;
+    context.textAlign = tick === 0 ? "left" : tick === tickIntervals ? "right" : "center";
+    if (days) context.fillText(historyDay.format(time), x(time), bottom + fontSize + 5);
+    context.fillText(historyClock.format(time), x(time), bottom + (days ? fontSize * 2 + 9 : fontSize + 5));
+  }
+  if (limit !== null) {
+    context.strokeStyle = colors.getPropertyValue("--ug-warning").trim();
+    context.setLineDash([6, 4]);
+    context.beginPath();
+    context.moveTo(left, y(limit));
+    context.lineTo(right, y(limit));
+    context.stroke();
+    context.setLineDash([]);
+  }
+  context.strokeStyle = context.fillStyle = colors.getPropertyValue(seriesColor).trim();
   context.lineWidth = 2;
   context.beginPath();
   data.forEach((point, index) => {
-    if (!index || point.time - data[index - 1].time > historyData.bucket * 90_000) {
-      context.moveTo(x(point.time), y(point.value));
+    if (!index || point.time - data[index - 1].time !== interval) {
+      context.moveTo(x(point.time), y(point[field]));
     } else {
-      context.lineTo(x(point.time), y(point.value));
+      context.lineTo(x(point.time), y(point[field]));
     }
   });
   context.stroke();
   for (const point of data) {
     context.beginPath();
-    context.arc(x(point.time), y(point.value), 2, 0, Math.PI * 2);
+    context.arc(x(point.time), y(point[field]), 2.5, 0, Math.PI * 2);
     context.fill();
   }
-  const range = low === high ? low.toFixed(1) : low.toFixed(1) + "–" + high.toFixed(1);
-  $(summaryId).textContent = range + " " + unit + " · " + data.length +
-    (data.length === 1 ? " interval" : " intervals");
 }
 const chartResize = new ResizeObserver(drawCharts);
 chartResize.observe($("temperatureChart"));
+chartResize.observe($("humidityChart"));
 
 $("bandForm").oninput = () => { bandsDirty = true; };
 $("bandForm").onsubmit = async event => {
@@ -488,10 +925,11 @@ $("reasonForm").onsubmit = async event => {
     $("saveReason").disabled = false;
   }
 };
-let editingMember = null, assigningMember = null, memberSearchVersion = 0, renewing = false;
+let editingMember = null, assigningMember = null, memberFormTrigger = null, memberSearchVersion = 0, renewing = false;
 function showMemberForm(member=null, renew=false) {
   if ($("saveMember").disabled) return;
   editingMember = member;
+  memberFormTrigger = document.activeElement;
   renewing = renew;
   $("memberForm").reset();
   $("memberIdentityFields").classList.toggle("hidden", renew);
@@ -513,7 +951,7 @@ function showMemberForm(member=null, renew=false) {
   $(renew ? "mEnd" : member ? "mName" : "mCode").focus();
 }
 function actionButton(label, action) {
-  const button=document.createElement("button");
+  const button = document.createElement("button");
   button.type = "button";
   button.textContent = label;
   button.className = "secondary";
@@ -537,6 +975,9 @@ function memberActions(member) {
       $("cardDialog").showModal();
     })
   );
+  ["edit", "renew", "card"].forEach((action, index) => {
+    actions.children[index].dataset.actionKey = action + "-member-" + member.id;
+  });
   return actions;
 }
 async function loadMembers() {
@@ -559,7 +1000,30 @@ async function loadMembers() {
 $("memberSearch").onsubmit = event => { event.preventDefault(); loadMembers(); };
 $("memberFilter").onchange = loadMembers;
 $("addMember").onclick = () => showMemberForm();
-$("cancelMember").onclick = () => $("memberForm").classList.add("hidden");
+
+function closeMemberForm() {
+  $("memberForm").classList.add("hidden");
+  if (activeView === "members") {
+    (memberFormTrigger?.isConnected ? memberFormTrigger : $("addMember")).focus();
+  }
+  memberFormTrigger = null;
+}
+
+function confirmInactivation(member) {
+  const dialog = $("inactivateDialog");
+  $("inactivateHelp").textContent = "Prevent new check-ins for " + member.full_name + ".";
+  dialog.returnValue = "";
+  const confirmation = new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      $("inactivateHelp").textContent = "";
+      resolve(dialog.returnValue === "apply");
+    }, {once: true});
+  });
+  dialog.showModal();
+  return confirmation;
+}
+
+$("cancelMember").onclick = closeMemberForm;
 $("memberForm").onsubmit = async event => {
   event.preventDefault();
   const member = editingMember;
@@ -581,14 +1045,14 @@ $("memberForm").onsubmit = async event => {
       $("memberFormError").textContent = "Change a field before saving.";
       return;
     }
-    if (data.account_status === "INACTIVE" && !confirm("Mark " + member.full_name + " inactive?")) return;
+    if (data.account_status === "INACTIVE" && !await confirmInactivation(member)) return;
   }
   $("saveMember").disabled = true;
   try {
     await api(member ? "/api/members/" + member.id : "/api/members", {
       method: member ? "PUT" : "POST", body: JSON.stringify(data)
     });
-    $("memberForm").classList.add("hidden");
+    closeMemberForm();
     $("memberNotice").textContent = renew ? "Membership renewed." : member ? "Member updated." : "Member registered.";
     await loadMembers();
   } catch (error) {
@@ -628,7 +1092,7 @@ async function loadWalkins() {
     for (const card of available) select.add(new Option(card.uid, card.uid));
     if (available.some(card => card.uid === previous)) select.value = previous;
     renderRows("tempCardsBody", cards.map(card => [
-      card.uid, badge(card.card_status), card.assigned_to || "—",
+      card.uid, badge(card.card_status), card.assigned_to || "Unassigned",
       card.card_status === "ASSIGNED" && !card.checked_in
         ? actionButton("Release unused", () => showReasonDialog(
           "Release unused card", "Unassign " + card.uid + " from " + card.assigned_to + ".",
@@ -638,7 +1102,7 @@ async function loadWalkins() {
         : card.checked_in ? "Checked in" : ""
     ]));
     renderRows("walkinsBody", walkins.map(walkin => [
-      walkin.full_name, walkin.rfid_uid || "—", fmt(walkin.created_at)
+      walkin.full_name, walkin.rfid_uid || "No card assigned", fmt(walkin.created_at)
     ]));
     $("walkinListStatus").textContent = cards.length ? "" : "No temporary cards registered.";
   } catch (error) {
@@ -694,5 +1158,6 @@ for (const [name, group] of Object.entries(groups)) {
   setInterval(() => refreshGroup(name), group.interval);
 }
 document.addEventListener("visibilitychange", () => {
+  renderConsoleStatus();
   if (canPoll()) refreshAll(true);
 });

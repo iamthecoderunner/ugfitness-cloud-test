@@ -21,19 +21,29 @@ final class StaffSession {
 }
 
 final class DeviceStatus {
-  const DeviceStatus(this.code, this.location, this.status, this.lastSeen);
+  const DeviceStatus(
+    this.code,
+    this.location,
+    this.status,
+    this.lastSeen, {
+    this.nodeType,
+  });
 
   factory DeviceStatus.fromJson(Map<String, dynamic> json) => DeviceStatus(
     json['node_code'] as String,
     json['location'] as String? ?? '',
     json['node_status'] as String,
     DateTime.tryParse(json['last_seen_at'] as String? ?? ''),
+    nodeType: json['node_type'] is String ? json['node_type'] as String : null,
   );
 
   final String code;
   final String location;
   final String status;
   final DateTime? lastSeen;
+  final String? nodeType;
+
+  String get kind => (nodeType ?? code.split('-').first).toUpperCase();
 }
 
 final class FacilitySnapshot {
@@ -45,12 +55,17 @@ final class FacilitySnapshot {
     required this.receivedAt,
     required this.sampleAge,
     required this.devices,
+    this.readerReporting,
+    this.sensorReporting,
+    this.temperatureAdvisory,
+    this.humidityAdvisory,
   });
 
   factory FacilitySnapshot.fromJson(
     Map<String, dynamic> json,
     DateTime receivedAt, {
-    List<DeviceStatus> devices = const [],
+    List<DeviceStatus>? devices,
+    Map<String, dynamic>? staffComfort,
   }) {
     final people = json['people'];
     final crowd = json['crowd'];
@@ -60,14 +75,43 @@ final class FacilitySnapshot {
         !const {'low', 'moderate', 'high'}.contains(crowd.toLowerCase())) {
       throw const FormatException('Invalid facility reading');
     }
+    final reporting = json['reporting'];
+    final readers = devices?.where(
+      (node) => node.kind == 'RFID' && node.status.toUpperCase() != 'DISABLED',
+    );
+    final comfort = staffComfort?.containsKey('temperature_c') == true
+        ? staffComfort
+        : null;
+    final thresholds = comfort?['advisory_thresholds'];
     return FacilitySnapshot(
       people: people,
       crowd: crowd,
-      celsius: _measurement(json['celsius'], -20, 80),
-      humidity: _measurement(json['humidity'], 0, 100),
+      celsius: _measurement(
+        comfort == null ? json['celsius'] : comfort['temperature_c'],
+        -20,
+        80,
+      ),
+      humidity: _measurement(
+        comfort == null ? json['humidity'] : comfort['humidity'],
+        0,
+        100,
+      ),
       receivedAt: receivedAt,
-      sampleAge: _sampleAge(json, receivedAt),
-      devices: List.unmodifiable(devices),
+      sampleAge: _sampleAge(comfort ?? json, receivedAt),
+      devices: List.unmodifiable(devices ?? const []),
+      readerReporting: readers == null
+          ? _reportingFlag(reporting, 'reader')
+          : readers.isNotEmpty &&
+                readers.every((node) => node.status.toUpperCase() == 'ONLINE'),
+      sensorReporting: devices == null
+          ? _reportingFlag(reporting, 'sensor')
+          : devices.any(
+              (node) =>
+                  node.code == 'COMFORT-01' &&
+                  node.status.toUpperCase() == 'ONLINE',
+            ),
+      temperatureAdvisory: _advisory(thresholds, 'temperature_c'),
+      humidityAdvisory: _advisory(thresholds, 'humidity_percent'),
     );
   }
 
@@ -78,6 +122,10 @@ final class FacilitySnapshot {
   final DateTime receivedAt;
   final Duration? sampleAge;
   final List<DeviceStatus> devices;
+  final bool? readerReporting;
+  final bool? sensorReporting;
+  final double? temperatureAdvisory;
+  final double? humidityAdvisory;
 
   Duration? ageAt(DateTime now) {
     final age = sampleAge;
@@ -88,6 +136,16 @@ final class FacilitySnapshot {
 
   bool hasStaleSample(DateTime now) =>
       (ageAt(now) ?? Duration.zero) >= const Duration(minutes: 1);
+
+  static bool? _reportingFlag(Object? reporting, String key) {
+    final value = reporting is Map<String, dynamic> ? reporting[key] : null;
+    return value is bool ? value : null;
+  }
+
+  static double? _advisory(Object? thresholds, String key) {
+    final value = thresholds is Map<String, dynamic> ? thresholds[key] : null;
+    return value is num && value.isFinite ? value.toDouble() : null;
+  }
 
   static double? _measurement(Object? value, num minimum, num maximum) {
     if (value == null) return null;
@@ -141,29 +199,37 @@ final class MonitorApi {
 
   Future<FacilitySnapshot> refresh({StaffSession? staff}) async {
     MonitorFailure? expiredStaff;
+    Future<Map<String, dynamic>?> staffRequest(
+      String path, {
+      bool optional = false,
+    }) async {
+      try {
+        return await _request(path, staff: staff);
+      } on MonitorFailure catch (failure) {
+        if (failure.sessionEnded) expiredStaff = failure;
+        if (optional && !failure.sessionEnded) return null;
+        rethrow;
+      }
+    }
+
     try {
-      final results = await Future.wait([
-        _request('/api/floor?view=remote'),
-        if (staff != null)
-          _request('/api/nodes', staff: staff).onError<MonitorFailure>((
-            failure,
-            stack,
-          ) {
-            if (failure.sessionEnded) expiredStaff = failure;
-            Error.throwWithStackTrace(failure, stack);
-          }),
+      final results = await Future.wait<Map<String, dynamic>?>([
+        _request('/api/floor?view=remote&context=1'),
+        if (staff != null) staffRequest('/api/nodes'),
+        if (staff != null) staffRequest('/api/comfort/latest', optional: true),
       ]);
       final devices = staff == null
-          ? <DeviceStatus>[]
-          : (results[1]['nodes'] as List<dynamic>)
+          ? null
+          : (results[1]!['nodes'] as List<dynamic>)
                 .map(
                   (node) => DeviceStatus.fromJson(node as Map<String, dynamic>),
                 )
                 .toList();
       return FacilitySnapshot.fromJson(
-        results.first,
+        results.first!,
         DateTime.now(),
         devices: devices,
+        staffComfort: staff == null ? null : results[2],
       );
     } on MonitorFailure catch (failure) {
       throw expiredStaff ?? failure;
@@ -219,6 +285,11 @@ final class MonitorApi {
                 'Staff session ended. Sign in again.',
                 sessionEnded: true,
               );
+      }
+      if (form != null && response.statusCode == 429) {
+        throw const MonitorFailure(
+          'Too many sign-in attempts. Wait a few minutes and try again.',
+        );
       }
       if (response.statusCode != 200) {
         throw const MonitorFailure(

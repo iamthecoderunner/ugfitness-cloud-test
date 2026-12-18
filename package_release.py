@@ -18,15 +18,24 @@ DEPLOYMENT_FILES = (
     "templates/dashboard.html",
     "templates/floor.html",
 )
+DESIGN_ASSETS = ("static/ug-tokens.css", "static/analytics.css")
 
 
-def package_release(commit, destination):
+def deployment_files(commit):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Supply the exact full Git commit SHA.")
     if subprocess.check_output(["git", "cat-file", "-t", commit], cwd=ROOT).strip() != b"commit":
         raise ValueError("The selected SHA must identify a Git commit.")
+    # Older approved revisions predate the design assets.
+    present = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", commit, "--", *DESIGN_ASSETS], cwd=ROOT, text=True,
+    ).splitlines()
+    return (*DEPLOYMENT_FILES, *(name for name in DESIGN_ASSETS if name in present))
+
+
+def package_release(commit, destination):
     source = subprocess.check_output(
-        ["git", "archive", "--format=zip", commit, "--", *DEPLOYMENT_FILES], cwd=ROOT,
+        ["git", "archive", "--format=zip", commit, "--", *deployment_files(commit)], cwd=ROOT,
     )
     artifact = io.BytesIO(source)
     with ZipFile(artifact, "a", compression=ZIP_DEFLATED) as archive:

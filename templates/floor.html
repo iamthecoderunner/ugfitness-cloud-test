@@ -3,28 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gym floor | Underground Fitness Gym</title>
+  <title>Gym Overview | UG Live</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='ug-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='floor.css') }}">
 </head>
 <body>
-  <main id="floorDisplay" data-feed="{{ url_for('api_floor') }}">
-    <header><b>UNDERGROUND FITNESS GYM</b><span>{{ environment }}</span></header>
-    <h1>Gym floor</h1>
-    <section>
-      <article>
-        <h2>Estimated people inside</h2>
-        <strong id="people">—</strong>
-        <p id="crowd">Checking occupancy…</p>
+  <main id="floorDisplay" class="floor-shell" data-feed="{{ url_for('api_floor', context=1) }}" data-connection="connecting">
+    <header class="floor-header">
+      <div>
+        <p class="floor-label floor-venue">Underground Fitness Gym</p>
+        <h1>Gym <span>Overview</span></h1>
+      </div>
+      <div class="floor-connection">
+        <p class="floor-link-state" id="connection" role="status">Connecting to the gym</p>
+        <p id="sync"></p>
+      </div>
+    </header>
+
+    <div class="floor-board">
+      <article class="floor-occupancy" aria-labelledby="occupancyTitle">
+        <h2 id="occupancyTitle" class="floor-label">Estimated occupancy</h2>
+        <div class="floor-count">
+          <strong id="people" data-empty="true">Checking count</strong>
+          <span id="occupancyNote">People inside</span>
+        </div>
+        <div class="floor-advisory">
+          <span class="floor-label">Crowd Level</span>
+          <strong id="crowd">Checking level</strong>
+        </div>
+        <p id="floorGuidance" class="floor-guidance">Occupancy is estimated from recorded check-ins and checkouts.</p>
       </article>
-      <article>
-        <h2>Workout zone</h2>
-        <p><strong id="temp">—</strong> °C</p>
-        <p><b id="humidity">—</b> % relative humidity</p>
-        <p id="reading">Waiting for a reading</p>
+
+      <article class="floor-environment" aria-labelledby="environmentTitle">
+        <h2 id="environmentTitle" class="floor-label">Indoor Conditions</h2>
+        <dl class="floor-measurements">
+          <div class="floor-measurement floor-temperature">
+            <dt>Temperature</dt>
+            <dd><strong id="temp" data-empty="true">Checking sensor</strong> <span class="reading-unit">°C</span></dd>
+          </div>
+          <div class="floor-measurement floor-humidity">
+            <dt>Relative humidity</dt>
+            <dd><strong id="humidity" data-empty="true">Checking sensor</strong> <span class="reading-unit">%</span></dd>
+          </div>
+        </dl>
+        <p id="reading" class="floor-sample"></p>
       </article>
+    </div>
+
+    <section class="floor-entrance" aria-labelledby="entranceTitle">
+      <h2 id="entranceTitle" class="floor-label">Membership Card Reader</h2>
+      <p id="scan" role="status">Tap your card</p>
     </section>
-    <aside aria-live="polite"><h2>Entrance reader</h2><b id="scan">Waiting for a scan</b></aside>
-    <footer><span id="sync" role="status">Connecting…</span><span>Crowd bands are operational estimates.</span></footer>
   </main>
   <script src="{{ url_for('static', filename='floor.js') }}"></script>
 </body>

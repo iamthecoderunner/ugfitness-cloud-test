@@ -1,8 +1,9 @@
 import hmac
+import math
 import os
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import wraps
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -34,19 +35,42 @@ app.config.update(
 serializer = URLSafeTimedSerializer(app.secret_key, salt="ugfitness-auth")
 DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
 PHILIPPINE_TZ = ZoneInfo("Asia/Manila")
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_FAILURE_WINDOW = timedelta(minutes=5)
+LOGIN_LOCK_NAMESPACE = int.from_bytes(b"UGLG", "big")
 
 
 # ============================================================
 # DATABASE / GENERAL HELPERS
 # ============================================================
 
+class DatabaseConfigurationError(ValueError):
+    pass
+
+
 def get_connection():
+    host = os.environ.get("DBHOST", "")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", host):
+        raise DatabaseConfigurationError("Set DBHOST to a single TCP hostname or address.")
+    if not os.environ.get("DBUSER") or not os.environ.get("DBPASSWORD"):
+        raise DatabaseConfigurationError("Set DBUSER and DBPASSWORD.")
+    if os.environ.get("SSLMODE", "verify-full") != "verify-full":
+        raise DatabaseConfigurationError("Set SSLMODE to verify-full.")
+    root_cert = os.environ.get("PGSSLROOTCERT", "system")
+    if root_cert != "system" and (
+        not Path(root_cert).is_absolute() or not Path(root_cert).is_file()
+    ):
+        raise DatabaseConfigurationError("Set PGSSLROOTCERT to system or a trusted absolute CA PEM path.")
+
     return psycopg.connect(
-        host=os.environ["DBHOST"],
+        host=host,
+        port=os.environ.get("DBPORT"),
         dbname=os.environ.get("DBNAME", "postgres"),
         user=os.environ["DBUSER"],
         password=os.environ["DBPASSWORD"],
-        sslmode=os.environ.get("SSLMODE", "require"),
+        sslmode="verify-full",
+        sslrootcert=root_cert,
+        gssencmode="disable",
         connect_timeout=5,
     )
 
@@ -71,6 +95,12 @@ def database_failure(error):
     if isinstance(error, psycopg.OperationalError):
         return jsonify(status="error", message="Database temporarily unavailable."), 503
     return jsonify(status="error", message="Could not complete the database operation."), 500
+
+
+@app.errorhandler(DatabaseConfigurationError)
+def database_configuration_failure(error):
+    app.logger.error("Database configuration is incomplete for %s. %s", request.endpoint, error)
+    return jsonify(status="error", message="Database temporarily unavailable."), 503
 
 
 @app.after_request
@@ -155,10 +185,46 @@ def rfid_uid(value):
     return uid
 
 
-def device_authorized():
-    expected = os.environ.get("DEVICE_API_KEY")
-    supplied = request.headers.get("X-Device-Key")
-    return bool(expected and supplied and secrets.compare_digest(expected.encode(), supplied.encode()))
+def device_identities(supplied):
+    if not supplied or not supplied.isascii():
+        return set()
+
+    prefix = "DEVICE_API_KEY_"
+    keys = {}
+    for setting, key in os.environ.items():
+        if setting.startswith(prefix):
+            suffix = setting.removeprefix(prefix)
+            if re.fullmatch(r"[A-Z0-9]+(?:_[A-Z0-9]+)*", suffix):
+                keys[suffix.replace("_", "-")] = key
+
+    matches = {node for node, key in keys.items() if key.isascii() and hmac.compare_digest(supplied, key)}
+    legacy = os.environ.get("DEVICE_API_KEY", "")
+    legacy_matches = legacy.isascii() and hmac.compare_digest(supplied, legacy)
+    if matches:
+        if len(matches) == 1 and not legacy_matches and re.fullmatch(r"[!-~]{32,256}", supplied):
+            return matches
+        return set()
+    if not legacy_matches:
+        return set()
+
+    allowed = {node.strip() for node in os.environ.get("DEVICE_LEGACY_NODES", "").split(",") if node.strip()}
+    if any(not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", node) for node in allowed):
+        return set()
+    # A provisioned setting takes precedence, even when deliberately left empty to revoke access.
+    return allowed - keys.keys()
+
+
+def require_device(fn):
+    @wraps(fn)
+    def wrapped():
+        identities = device_identities(request.headers.get("X-Device-Key"))
+        if identities:
+            data = json_body()
+            node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+            if node_code in identities:
+                return fn(data, node_code)
+        return jsonify(status="error", message="Unauthorized device"), 401
+    return wrapped
 
 
 def philippines_today():
@@ -180,10 +246,20 @@ def get_occupancy(cur):
     return int(cur.fetchone()[0])
 
 
-def get_setting(cur, key, default):
-    cur.execute("SELECT value FROM system_settings WHERE key=%s;", (key,))
-    row = cur.fetchone()
-    return row[0] if row else str(default)
+def comfort_thresholds(cur):
+    cur.execute("""
+        SELECT key, value FROM system_settings
+        WHERE key IN ('comfort_temperature_c', 'comfort_humidity_percent');
+    """)
+    settings = dict(cur.fetchall())
+    thresholds = {}
+    for field, default in (("temperature_c", 28), ("humidity_percent", 70)):
+        try:
+            value = float(settings.get(f"comfort_{field}", default))
+        except ValueError:
+            value = math.nan
+        thresholds[field] = value if math.isfinite(value) else None
+    return thresholds
 
 
 def crowd_status(cur, current):
@@ -343,9 +419,30 @@ def readiness():
             with conn.cursor() as cur:
                 crowd_status(cur, get_occupancy(cur))
                 cur.execute("SELECT id FROM users LIMIT 0;")
+                cur.execute("SELECT username_key, failure_count, expires_at FROM login_failures LIMIT 0;")
     except (psycopg.Error, KeyError, ValueError):
         return jsonify({"status": "error", "message": "Database is not ready"}), 503
     return jsonify({"status": "ok"})
+
+
+def record_login_failure(cur, username_key, failure_count, expires_at, now):
+    cur.execute("""
+        INSERT INTO login_failures (username_key, failure_count, expires_at)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (username_key) DO UPDATE
+        SET failure_count=EXCLUDED.failure_count, expires_at=EXCLUDED.expires_at;
+    """, (username_key, failure_count + 1, expires_at))
+    # Clean up expired buckets in bounded batches without blocking other login transactions.
+    cur.execute("""
+        DELETE FROM login_failures WHERE username_key IN (
+            SELECT username_key
+            FROM login_failures
+            WHERE expires_at <= %s
+            ORDER BY expires_at
+            LIMIT 64
+            FOR UPDATE SKIP LOCKED
+        );
+    """, (now,))
 
 
 @app.post("/api/auth/login")
@@ -356,11 +453,32 @@ def login():
     if not isinstance(username, str) or not isinstance(password, str):
         return jsonify({"status": "error", "message": "Username and password are required"}), 400
     username = text_field(username, "Username", 80, required=True)
-    if not 1 <= len(password) <= 1024:
+    if not 1 <= len(password) <= 1024 or any("\ud800" <= character <= "\udfff" for character in password):
         return jsonify({"status": "error", "message": "Invalid username or password format"}), 400
 
+    username_key = hmac.digest(app.secret_key.encode(), f"ugfitness-login-limit:{username}".encode(), "sha256")
     with get_connection() as conn:
         with conn.cursor() as cur:
+            # A two-integer transaction lock also serializes the first attempt, before a row exists.
+            lock_key = int.from_bytes(username_key[:4], "big", signed=True)
+            cur.execute("SELECT pg_advisory_xact_lock(%s, %s);", (LOGIN_LOCK_NAMESPACE, lock_key))
+            cur.execute("""
+                SELECT failure_count, expires_at FROM login_failures WHERE username_key=%s FOR UPDATE;
+            """, (username_key,))
+            bucket = cur.fetchone()
+            cur.execute("SELECT clock_timestamp();")
+            now = cur.fetchone()[0]
+            failure_count, expires_at = (
+                bucket if bucket and bucket[1] > now else (0, now + LOGIN_FAILURE_WINDOW)
+            )
+            if failure_count >= LOGIN_FAILURE_LIMIT:
+                retry_after = math.ceil((expires_at - now).total_seconds())
+                return (
+                    jsonify(status="error", message="Too many sign-in attempts. Wait a few minutes and try again."),
+                    429,
+                    {"Retry-After": str(retry_after)},
+                )
+
             cur.execute(
                 """
                 SELECT id, username, password_hash, full_name, role, active
@@ -370,10 +488,12 @@ def login():
                 (username,),
             )
             row = cur.fetchone()
-
-    password_valid = check_password_hash(row[2] if row else DUMMY_PASSWORD_HASH, password)
-    if not row or not row[5] or not password_valid:
-        return jsonify({"status": "error", "message": "Invalid username or password"}), 401
+            password_valid = check_password_hash(row[2] if row else DUMMY_PASSWORD_HASH, password)
+            if not row or not row[5] or not password_valid:
+                record_login_failure(cur, username_key, failure_count, expires_at, now)
+                return jsonify(status="error", message="Invalid username or password"), 401
+            if bucket:
+                cur.execute("DELETE FROM login_failures WHERE username_key=%s;", (username_key,))
 
     user = {"id": row[0], "username": row[1], "full_name": row[3], "role": row[4]}
     credentials = {"user_id": user["id"], "auth_revision": auth_revision(user["id"], row[2])}
@@ -404,12 +524,8 @@ def me():
 # ============================================================
 
 @app.post("/api/node-heartbeat")
-def node_heartbeat():
-    if not device_authorized():
-        return jsonify({"status": "error", "message": "Unauthorized device"}), 401
-
-    data = json_body()
-    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+@require_device
+def node_heartbeat(data, node_code):
     firmware_version = text_field(data.get("firmware_version"), "Firmware version", 50)
 
     with get_connection() as conn:
@@ -439,12 +555,8 @@ def node_heartbeat():
 
 
 @app.post("/api/comfort-reading")
-def comfort_reading():
-    if not device_authorized():
-        return jsonify({"status": "error", "message": "Unauthorized device"}), 401
-
-    data = json_body()
-    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
+@require_device
+def comfort_reading(data, node_code):
     if isinstance(data.get("temperature_c"), bool) or isinstance(data.get("humidity"), bool):
         raise BadRequest("Temperature and humidity must be numeric.")
     try:
@@ -481,16 +593,17 @@ def comfort_reading():
                 """
                 INSERT INTO comfort_readings (node_id, temperature_c, humidity_percent)
                 VALUES (%s, %s, %s)
-                RETURNING id, recorded_at;
+                RETURNING id, recorded_at, temperature_c, humidity_percent;
                 """,
                 (node_id, temperature_c, humidity),
             )
-            reading_id, recorded_at = cur.fetchone()
-            for kind, raised, label in (
-                ("HIGH_TEMPERATURE", temperature_c >= float(get_setting(cur,"comfort_temperature_c",28)), "temperature"),
-                ("HIGH_HUMIDITY", humidity >= float(get_setting(cur,"comfort_humidity_percent",70)), "humidity"),
+            reading_id, recorded_at, stored_temperature, stored_humidity = cur.fetchone()
+            thresholds = comfort_thresholds(cur)
+            for kind, value, limit, label in (
+                ("HIGH_TEMPERATURE", stored_temperature, thresholds["temperature_c"], "temperature"),
+                ("HIGH_HUMIDITY", stored_humidity, thresholds["humidity_percent"], "humidity"),
             ):
-                if raised:
+                if limit is not None and float(value) >= limit:
                     message = f"{node_code} reached the configured {label} advisory threshold."
                     cur.execute("""INSERT INTO alerts(alert_type,severity,message)
                         SELECT %s,'WARNING',%s WHERE NOT EXISTS
@@ -521,14 +634,10 @@ def log_scan(cur, node_id, uid, result_code, message):
 
 
 @app.post("/api/rfid-scan")
-def rfid_scan():
-    if not device_authorized():
-        return jsonify({"status": "error", "message": "Unauthorized device"}), 401
-
-    data = json_body()
+@require_device
+def rfid_scan(data, node_code):
     uid = rfid_uid(data.get("uid"))
     compact_uid = uid.replace(":", "")
-    node_code = text_field(data.get("node_code"), "Node code", 50, required=True)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -804,6 +913,32 @@ def dashboard_live():
     return response
 
 
+@app.get("/api/dashboard/attendance")
+@require_auth
+def attendance():
+    as_of = datetime.now(PHILIPPINE_TZ)
+    today = as_of.date()
+    days = [today - timedelta(days=offset) for offset in range(7, -1, -1)]
+    start = datetime.combine(days[0], time.min, PHILIPPINE_TZ)
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY;")
+        cur.execute("""
+            SELECT (check_in_at AT TIME ZONE 'Asia/Manila')::date AS visit_date, COUNT(*),
+                   COUNT(*) FILTER (WHERE member_id IS NOT NULL),
+                   COUNT(*) FILTER (WHERE walkin_id IS NOT NULL)
+            FROM visits
+            WHERE check_in_at >= %s AND check_in_at < %s
+            GROUP BY visit_date;
+        """, (start, as_of))
+        counts = {day: (total, members, walkins) for day, total, members, walkins in cur.fetchall()}
+    daily = []
+    for day in days:
+        total, members, walkins = counts.get(day, (0, 0, 0))
+        daily.append(dict(date=iso(day), check_ins=total, member_check_ins=members,
+                          walkin_check_ins=walkins, complete=day < today))
+    return jsonify(status="ok", as_of=iso(as_of), time_zone=PHILIPPINE_TZ.key, days=daily)
+
+
 @app.get("/api/occupancy")
 @require_auth
 def occupancy():
@@ -870,11 +1005,27 @@ def recent_activity():
     } for r in rows]})
 
 
+def node_reporting_limits():
+    return (int(os.environ.get("NODE_ONLINE_SECONDS", "60")),
+            int(os.environ.get("NODE_STALE_SECONDS", "180")))
+
+
+def node_status(enabled, seconds, online_s, stale_s):
+    if not enabled:
+        return "DISABLED"
+    if seconds is None:
+        return "UNKNOWN"
+    if seconds <= online_s:
+        return "ONLINE"
+    if seconds <= stale_s:
+        return "STALE"
+    return "OFFLINE"
+
+
 @app.get("/api/nodes")
 @require_auth
 def nodes():
-    online_s = int(os.environ.get("NODE_ONLINE_SECONDS", "60"))
-    stale_s = int(os.environ.get("NODE_STALE_SECONDS", "180"))
+    limits = node_reporting_limits()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -890,21 +1041,10 @@ def nodes():
 
     result = []
     for r in rows:
-        seconds = float(r[6]) if r[6] is not None else None
-        if not r[4]:
-            status = "DISABLED"
-        elif r[5] is None:
-            status = "UNKNOWN"
-        elif seconds <= online_s:
-            status = "ONLINE"
-        elif seconds <= stale_s:
-            status = "STALE"
-        else:
-            status = "OFFLINE"
         result.append({
             "node_code": r[0], "node_type": r[1], "location": r[2],
             "firmware_version": r[3], "enabled": r[4],
-            "node_status": status, "last_seen_at": iso(r[5]),
+            "node_status": node_status(r[4], r[6], *limits), "last_seen_at": iso(r[5]),
         })
     return jsonify({"status": "ok", "nodes": result})
 
@@ -917,7 +1057,8 @@ def latest_comfort():
             cur.execute(
                 """
                 SELECT n.node_code, n.location, n.last_seen_at,
-                       c.temperature_c, c.humidity_percent, c.recorded_at
+                       c.temperature_c, c.humidity_percent, c.recorded_at,
+                       EXTRACT(EPOCH FROM (NOW() - c.recorded_at))
                 FROM iot_nodes n
                 LEFT JOIN LATERAL (
                     SELECT temperature_c, humidity_percent, recorded_at
@@ -929,6 +1070,7 @@ def latest_comfort():
                 """
             )
             row = cur.fetchone()
+            thresholds = comfort_thresholds(cur) if row else None
 
     if not row:
         return jsonify({"status": "error", "message": "COMFORT-01 not found"}), 404
@@ -936,6 +1078,7 @@ def latest_comfort():
         return jsonify({
             "status": "ok", "node_code": row[0], "location": row[1],
             "reading": None, "last_seen_at": iso(row[2]),
+            "advisory_thresholds": thresholds,
         })
     c = float(row[3])
     h = float(row[4])
@@ -945,7 +1088,9 @@ def latest_comfort():
         "temperature_c": round(c, 2),
         "humidity": round(h, 2),
         "recorded_at": iso(row[5]),
+        "sample_age_seconds": max(0, int(row[6])),
         "last_seen_at": iso(row[2]),
+        "advisory_thresholds": thresholds,
     })
 
 
@@ -959,19 +1104,22 @@ def comfort_history():
         raise BadRequest("bucket_minutes must be 1, 5, 15, or 60.")
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT NOW() - (%s * INTERVAL '1 hour'), NOW();", (hours,))
+            start, end = cur.fetchone()
             if bucket:
                 cur.execute(
                     """
                     SELECT avg(c.temperature_c), avg(c.humidity_percent),
                            date_bin(%s * INTERVAL '1 minute', c.recorded_at,
-                                    TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_start
+                                    TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_start,
+                           COUNT(*)
                     FROM comfort_readings c
                     JOIN iot_nodes n ON n.id=c.node_id
                     WHERE n.node_code='COMFORT-01'
-                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                      AND c.recorded_at >= %s AND c.recorded_at < %s
                     GROUP BY bucket_start ORDER BY bucket_start DESC LIMIT %s;
                     """,
-                    (int(bucket), hours, limit),
+                    (int(bucket), start, end, limit + 1),
                 )
             else:
                 cur.execute(
@@ -980,19 +1128,22 @@ def comfort_history():
                     FROM comfort_readings c
                     JOIN iot_nodes n ON n.id=c.node_id
                     WHERE n.node_code='COMFORT-01'
-                      AND c.recorded_at >= NOW() - (%s * INTERVAL '1 hour')
+                      AND c.recorded_at >= %s AND c.recorded_at < %s
                     ORDER BY c.recorded_at DESC, c.id DESC LIMIT %s;
                     """,
-                    (hours, limit),
+                    (start, end, limit + 1),
                 )
             rows = cur.fetchall()
+            thresholds = comfort_thresholds(cur)
     readings = [{
         "temperature_c": float(r[0]),
         "temperature_f": round(float(r[0]) * 9 / 5 + 32, 2),
         "humidity": float(r[1]),
         "recorded_at": iso(r[2]),
-    } for r in reversed(rows)]
-    return jsonify({"status": "ok", "readings": readings})
+        **({"sample_count": r[3]} if bucket else {}),
+    } for r in reversed(rows[:limit])]
+    return jsonify(status="ok", readings=readings, advisory_thresholds=thresholds,
+                   window=dict(start=iso(start), end=iso(end), truncated=len(rows) > limit))
 
 
 # ============================================================
@@ -1488,7 +1639,7 @@ def floor_board():
     return render_template("floor.html", environment='Facility monitor')
 
 
-def floor_response(people, crowd, sample, scan, remote=False):
+def floor_response(people, crowd, sample, scan, remote=False, reporting=None):
     feedback = None
     if scan:
         feedback = {"CHECK_IN": "Check-in recorded", "CHECKED_IN": "Check-in recorded",
@@ -1504,13 +1655,34 @@ def floor_response(people, crowd, sample, scan, remote=False):
         payload.update(recorded_at=iso(sample[3]) if sample else None, sample_age_seconds=age)
     else:
         payload["feedback"] = feedback
+    if reporting is not None:
+        payload["reporting"] = reporting
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store"
     return response
 
+
+def floor_reporting(cur):
+    limits = node_reporting_limits()
+    cur.execute("""
+        SELECT node_type, enabled, EXTRACT(EPOCH FROM (NOW() - last_seen_at)), node_code = 'COMFORT-01'
+        FROM iot_nodes WHERE node_type = 'RFID' OR node_code = 'COMFORT-01';
+    """)
+    readers = []
+    sensor_online = False
+    for kind, enabled, seconds, is_sensor in cur.fetchall():
+        online = node_status(enabled, seconds, *limits) == "ONLINE"
+        if kind == "RFID" and enabled:
+            readers.append(online)
+        if is_sensor:
+            sensor_online = online
+    return dict(reader=bool(readers) and all(readers), sensor=sensor_online)
+
+
 @app.get("/api/floor")
 def api_floor():
     remote = request.args.get("view") == "remote"
+    with_reporting = request.args.get("context") == "1"
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;")
@@ -1524,9 +1696,10 @@ def api_floor():
                 ORDER BY c.recorded_at DESC, c.id DESC LIMIT 1;
                 """)
             sample = cur.fetchone()
+            reporting = floor_reporting(cur) if with_reporting else None
             scan = None
             if not remote:
                 cur.execute("""SELECT result_code FROM rfid_scan_events WHERE scanned_at >= NOW()-INTERVAL '8 seconds'
                     ORDER BY scanned_at DESC, id DESC LIMIT 1""")
                 scan = cur.fetchone()
-    return floor_response(people, crowd, sample, scan, remote=remote)
+    return floor_response(people, crowd, sample, scan, remote=remote, reporting=reporting)
